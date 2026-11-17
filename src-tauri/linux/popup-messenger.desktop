@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PopupMessenger
+Comment=LAN popup messenger
+Exec=popup-messenger %F
+Icon=popup-messenger
+Terminal=false
+Categories=Network;InstantMessaging;

@@ -1,0 +1,12 @@
+Package: popup-messenger
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: PopupMessenger
+Section: net
+Priority: optional
+Installed-Size: @SIZE@
+Depends: libfuse2t64 | libfuse2
+Description: LAN popup messenger
+ Popup messenger for the local network with optional relay servers.
+ Ships the PopupMessenger AppImage in /opt/popup-messenger and starts it
+ at login for every user (turn off per user in the app's settings).

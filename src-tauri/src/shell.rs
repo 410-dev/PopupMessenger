@@ -20,6 +20,11 @@ pub fn apply(app: &AppHandle) {
         (s.autostart, s.context_menu)
     };
     // Registering a debug build for login would be surprising; release only.
+    #[cfg(target_os = "linux")]
+    if !cfg!(debug_assertions) {
+        let _ = linux_autostart(auto);
+    }
+    #[cfg(not(target_os = "linux"))]
     if !cfg!(debug_assertions) {
         use tauri_plugin_autostart::ManagerExt;
         let al = app.autolaunch();
@@ -103,6 +108,89 @@ fn xml_escape(s: &str) -> String {
 const WORKFLOW_INFO: &str = include_str!("../macos/workflow-Info.plist");
 #[cfg(target_os = "macos")]
 const WORKFLOW: &str = include_str!("../macos/workflow-document.wflow");
+
+/// XDG autostart entry name. The .deb installs the same name in /etc/xdg/autostart
+/// (for every user); a file of the same name in ~/.config/autostart overrides it.
+#[cfg(target_os = "linux")]
+const AUTOSTART_FILE: &str = "PopupMessenger.desktop";
+#[cfg(target_os = "linux")]
+const SYSTEM_AUTOSTART: &str = "/etc/xdg/autostart/PopupMessenger.desktop";
+
+/// Linux autostart, aware of the system-wide entry installed by the .deb:
+/// - on, with the system entry: drop any user override so the system entry runs;
+/// - on, without it (standalone AppImage): write a user entry pointing at this
+///   AppImage (rewritten each start, so a moved AppImage keeps working);
+/// - off: remove the user entry, or hide the system entry with a user override.
+#[cfg(target_os = "linux")]
+fn linux_autostart(enable: bool) -> std::io::Result<()> {
+    let home = std::env::var_os("HOME").ok_or_else(|| std::io::Error::other("no HOME"))?;
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| Path::new(&home).join(".config"));
+    let dir = config.join("autostart");
+    let file = dir.join(AUTOSTART_FILE);
+    let system = Path::new(SYSTEM_AUTOSTART).exists();
+    let contents = match (enable, system) {
+        (true, true) => None,
+        (true, false) => {
+            // Inside an AppImage, current_exe is in a temporary mount; $APPIMAGE is the file itself.
+            let exe = std::env::var_os("APPIMAGE")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_file())
+                .map_or_else(std::env::current_exe, Ok)?;
+            // Started without FUSE (no libfuse2): login must start it the same way.
+            let env = if std::env::var_os("APPIMAGE").is_some() && std::env::var_os("APPIMAGE_EXTRACT_AND_RUN").is_some() {
+                "env APPIMAGE_EXTRACT_AND_RUN=1 "
+            } else {
+                ""
+            };
+            Some(format!(
+                "[Desktop Entry]\nType=Application\nVersion=1.0\nName=PopupMessenger\nComment=LAN popup messenger\n\
+                 Exec={env}{} --autostart\nIcon=popup-messenger\nStartupNotify=false\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+                desktop_quote(&exe.to_string_lossy())
+            ))
+        }
+        (false, true) => Some(
+            "[Desktop Entry]\nType=Application\nName=PopupMessenger\nExec=popup-messenger --autostart\n\
+             Hidden=true\nX-GNOME-Autostart-enabled=false\n"
+                .to_string(),
+        ),
+        (false, false) => None,
+    };
+    match contents {
+        Some(c) => {
+            if std::fs::read_to_string(&file).ok().as_deref() != Some(c.as_str()) {
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(&file, c)?;
+            }
+        }
+        None if file.exists() => std::fs::remove_file(&file)?,
+        None => {}
+    }
+    Ok(())
+}
+
+/// Quotes an Exec= argument per the Desktop Entry spec when it needs it.
+#[cfg(target_os = "linux")]
+fn desktop_quote(s: &str) -> String {
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c)) {
+        return s.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn set_context_menu(_enable: bool) -> std::io::Result<()> {

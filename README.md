@@ -12,6 +12,18 @@ npm run build    # 설치 파일 (Windows: MSI/NSIS, macOS: .app/.dmg)
 
 필요: Rust (stable), Node.js. Windows는 WebView2, macOS는 Xcode Command Line Tools. 지원 OS: Windows 10/11, macOS 15 Sequoia ~ macOS 27.
 
+### Linux (AppImage · deb)
+
+```bash
+src-tauri/build-linux.sh                     # AppImage + deb
+src-tauri/build-linux.sh --bundles appimage  # AppImage만
+```
+
+결과: `src-tauri/target/release/bundle/appimage/PopupMessenger_<버전>_amd64.AppImage`, `…/bundle/deb/popup-messenger_<버전>_amd64.deb`. 빌드용 패키지 목록은 스크립트 맨 위에 있습니다.
+
+- **deb**: 위 AppImage를 그대로 담아 `/opt/popup-messenger/PopupMessenger.AppImage`에 설치하고, `popup-messenger` 실행 파일, 앱 메뉴 항목, `/etc/xdg/autostart/PopupMessenger.desktop`(모든 사용자 로그인 시 자동 실행)을 함께 설치합니다. 사용자가 설정에서 자동 실행을 끄면 `~/.config/autostart`에 숨김(`Hidden=true`) 항목을 써서 그 사용자만 끕니다. 설치: `sudo apt install ./popup-messenger_<버전>_amd64.deb` (`libfuse2t64`도 같이 설치됨)
+- **AppImage 단독**: 처음 실행할 때 `~/.config/autostart/PopupMessenger.desktop`에 그 AppImage 경로로 자동 실행을 등록합니다 (설정에서 끔). 실행할 때마다 경로를 다시 쓰므로 파일을 옮겨도 다음 실행부터 따라갑니다. AppImage는 FUSE 2가 필요합니다(`sudo apt install libfuse2t64`). 설치할 수 없으면 `APPIMAGE_EXTRACT_AND_RUN=1 ./PopupMessenger….AppImage`로 실행하면 되고, 이렇게 실행하면 자동 실행 항목에도 같은 설정이 들어갑니다.
+
 ## 동작 방식
 
 | 항목 | 내용 |
@@ -31,7 +43,7 @@ npm run build    # 설치 파일 (Windows: MSI/NSIS, macOS: .app/.dmg)
 | 폴더 | 쪽지 쓰기 창에 파일·폴더를 끌어다 놓거나 우클릭 메뉴로 첨부. 폴더를 첨부하면 보낼 때 `<폴더>.zip`으로 자동 압축 (링크·`.DS_Store` 제외, 보낸 뒤 임시 파일 삭제) |
 | 받은 파일 | 기본은 쪽지마다 `보낸 사람 YYYY-MM-DD HHMMSS` 폴더를 만들어 저장. 설정에서 끄면 저장 위치에 바로 저장 |
 | 메모리 | 효율 모드(기본): 창을 닫으면 해제. 성능 모드: 숨은 창 하나를 미리 그려 두어 창이 바로 뜸 |
-| 자동 실행 | 릴리스 빌드에서 로그인 시 자동 실행 등록 (설정에서 끔) |
+| 자동 실행 | 릴리스 빌드에서 로그인 시 자동 실행 등록 (설정에서 끔). Linux는 XDG autostart (위 "Linux" 참고) |
 | 우클릭 메뉴 | Windows: 탐색기에서 파일·폴더 우클릭 `Send using PopupMessenger` (HKCU, 관리자 권한 불필요. Windows 11은 "추가 옵션 표시" 안). macOS: Finder 우클릭 > 빠른 동작 `Send using PopupMessenger` (`~/Library/Services`에 설치) |
 
 데이터: 앱 데이터 폴더의 `settings.json`, `data.json`. 받은 파일: `다운로드/PopupMessenger` (설정에서 변경).
