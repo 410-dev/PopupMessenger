@@ -135,6 +135,10 @@ pub fn sweep_tenant(t: &Tenant, now: i64) -> Swept {
         .unwrap()
         .retain(|_, l| l.0 > 0 || l.1 > now);
 
+    let (files, messages) = crate::chat::sweep(t, now);
+    out.files += files;
+    out.messages += messages;
+
     notify.sort();
     notify.dedup();
     for d in notify {

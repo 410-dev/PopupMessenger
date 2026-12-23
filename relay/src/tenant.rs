@@ -138,13 +138,7 @@ impl Tenant {
 
     /// Bytes of attachments stored for this tenancy.
     pub fn stored_bytes(&self) -> u64 {
-        self.db()
-            .query_row(
-                "SELECT COALESCE(SUM(bytes), 0) FROM messages WHERE files_gone = 0",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0) as u64
+        store::stored(&self.db(), "").0
     }
 
     pub fn account_count(&self) -> i64 {

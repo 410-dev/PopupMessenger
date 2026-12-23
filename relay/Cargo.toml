@@ -22,7 +22,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 openidconnect = { version = "4.1", default-features = false }
-reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls-no-provider"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "http2", "rustls-no-provider"] }
+ring = "0.17"
 rustls-native-certs = "0.8"
 
 [profile.release]

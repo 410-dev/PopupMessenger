@@ -7,11 +7,13 @@
 pub mod address;
 pub mod api;
 pub mod admin;
+pub mod chat;
 pub mod frame;
 pub mod hub;
 pub mod janitor;
 pub mod migrate;
 pub mod portal;
+pub mod push;
 pub mod relay;
 pub mod settings;
 pub mod sso;
@@ -114,6 +116,8 @@ pub struct Server {
     /// User portal (relay port) sessions: token -> session.
     pub user_sessions: Mutex<HashMap<String, portal::UserSession>>,
     pub sso: sso::Flows,
+    /// Apps waiting for someone to sign in for them in a browser.
+    pub app_logins: sso::AppLogins,
     pub relay_port: u16,
     /// Names of the TLS certificate made for this server.
     pub tls_names: Vec<String>,
@@ -478,6 +482,7 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
         admin_sessions: Mutex::new(HashMap::new()),
         user_sessions: Mutex::new(HashMap::new()),
         sso: sso::Flows::default(),
+        app_logins: sso::AppLogins::default(),
         relay_port: relay_addr.port(),
         tls_names: cfg.tls_names.clone(),
     });
@@ -485,6 +490,7 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
     // Attachments left half-written by a crash.
     for t in server.tenants() {
         janitor::clean_partial(&t);
+        chat::clean_partial(&t);
     }
     tokio::spawn(relay::serve(server.clone(), relay_l));
     tokio::spawn(admin::serve(server.clone(), admin_l));

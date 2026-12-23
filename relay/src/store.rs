@@ -73,6 +73,46 @@ CREATE INDEX IF NOT EXISTS api_keys_account ON api_keys(account);
 CREATE TABLE IF NOT EXISTS sso_links (
   account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, issuer TEXT NOT NULL, subject TEXT NOT NULL,
   login_id TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE (issuer, subject));
+-- Chat rooms (chat.rs). `rev` counts every change in a room; a message's `seq` is the rev
+-- it was sent at and its `rev` the last change. `pair` finds the direct room of two people.
+CREATE TABLE IF NOT EXISTS rooms (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, pair TEXT UNIQUE, name TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0,
+  epoch INTEGER NOT NULL DEFAULT 0, rekey INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, created_by TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS room_members (
+  room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  joined INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (room, account));
+CREATE INDEX IF NOT EXISTS room_members_account ON room_members(account);
+CREATE TABLE IF NOT EXISTS chat (
+  id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, seq INTEGER NOT NULL, rev INTEGER NOT NULL,
+  kind TEXT NOT NULL, from_account TEXT NOT NULL, from_device TEXT NOT NULL, from_name TEXT NOT NULL, body TEXT NOT NULL,
+  files TEXT NOT NULL, bytes INTEGER NOT NULL, created INTEGER NOT NULL, files_gone INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS chat_seq ON chat(room, seq);
+CREATE INDEX IF NOT EXISTS chat_rev ON chat(room, rev);
+CREATE INDEX IF NOT EXISTS chat_created ON chat(created);
+CREATE TABLE IF NOT EXISTS room_keys (
+  room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, epoch INTEGER NOT NULL, device TEXT NOT NULL,
+  from_device TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (room, epoch, device));
+CREATE INDEX IF NOT EXISTS room_keys_device ON room_keys(device);
+CREATE TABLE IF NOT EXISTS push_tokens (
+  device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, platform TEXT NOT NULL, token TEXT NOT NULL, updated INTEGER NOT NULL);
+-- Whoever stops being in a room (or a removed device) may still know its key: the next
+-- message needs a new one.
+CREATE TRIGGER IF NOT EXISTS member_gone AFTER DELETE ON room_members BEGIN
+  UPDATE rooms SET rekey = 1 WHERE id = OLD.room AND epoch > 0;
+END;
+CREATE TRIGGER IF NOT EXISTS device_gone AFTER DELETE ON devices BEGIN
+  UPDATE rooms SET rekey = 1 WHERE epoch > 0 AND id IN (SELECT room FROM room_keys WHERE device = OLD.id);
+  DELETE FROM room_keys WHERE device = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS device_moved AFTER UPDATE OF account ON devices WHEN OLD.account != NEW.account BEGIN
+  UPDATE rooms SET rekey = 1 WHERE epoch > 0 AND id IN (SELECT room FROM room_keys WHERE device = OLD.id);
+  DELETE FROM room_keys WHERE device = OLD.id;
+END;
+-- Keys were wrapped for the old public key.
+CREATE TRIGGER IF NOT EXISTS device_rekeyed AFTER UPDATE OF pubkey ON devices WHEN OLD.pubkey != NEW.pubkey BEGIN
+  DELETE FROM room_keys WHERE device = OLD.id;
+END;
 ";
 
 /// Which account an audit row is about, derived from its actor
@@ -413,6 +453,18 @@ pub fn expired_count(c: &Connection, device: &str) -> i64 {
         |r| r.get(0),
     )
     .unwrap_or(0)
+}
+
+/// Bytes of stored attachments, of notes and chats: (all, sent by `account`).
+pub fn stored(c: &Connection, account: &str) -> (u64, u64) {
+    c.query_row(
+        "SELECT COALESCE(SUM(bytes), 0), COALESCE(SUM(CASE WHEN who = ?1 THEN bytes END), 0) FROM
+           (SELECT bytes, from_account AS who FROM messages WHERE files_gone = 0
+            UNION ALL SELECT bytes, from_account FROM chat WHERE files_gone = 0)",
+        [account],
+        |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+    )
+    .unwrap_or((0, 0))
 }
 
 /// Deletes a message row (deliveries cascade) and its stored attachments.

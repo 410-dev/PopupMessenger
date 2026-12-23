@@ -223,6 +223,8 @@ pub async fn serve(server: Arc<Server>, l: TcpListener) {
         .route("/", get(index))
         .route("/app.js", get(app_js))
         .route("/style.css", get(style_css))
+        .route("/favicon.svg", get(crate::portal::favicon))
+        .route("/favicon.ico", get(crate::portal::favicon_ico))
         .route("/api/session", get(session_info))
         .route("/api/setup", post(setup))
         .route("/api/login", post(login))
@@ -772,7 +774,9 @@ async fn overview(Scope { server, tn, .. }: Scope) -> Res {
         "online": conns.len(),
         "online_plain": conns.iter().filter(|c| !c.tls).count(),
         "messages": one("SELECT COUNT(*) FROM messages"),
-        "stored_bytes": one("SELECT COALESCE(SUM(bytes), 0) FROM messages WHERE files_gone = 0"),
+        "stored_bytes": store::stored(&db, "").0,
+        "rooms": one("SELECT COUNT(*) FROM rooms"),
+        "chat_messages": one("SELECT COUNT(*) FROM chat WHERE kind = 'msg'"),
         "pending_deliveries": one("SELECT COUNT(*) FROM deliveries WHERE acked IS NULL"),
         "expired_notices": one("SELECT COALESCE(SUM(count), 0) FROM expired"),
         "archived": one("SELECT COUNT(*) FROM archive"),
@@ -919,7 +923,8 @@ async fn accounts(Scope { tn, .. }: Scope, Query(q): Query<ListQ>) -> Res {
             "SELECT a.id, a.username, a.name, a.state, a.max_devices, a.quota_mb, a.note, a.created, a.updated, a.last_seen,
                (SELECT COUNT(*) FROM devices d WHERE d.account = a.id) AS devs,
                (SELECT COUNT(*) FROM deliveries x WHERE x.account = a.id AND x.acked IS NULL) AS pend,
-               (SELECT COALESCE(SUM(bytes), 0) FROM messages m WHERE m.from_account = a.id AND m.files_gone = 0) AS stored,
+               (SELECT COALESCE(SUM(bytes), 0) FROM messages m WHERE m.from_account = a.id AND m.files_gone = 0)
+                 + (SELECT COALESCE(SUM(bytes), 0) FROM chat h WHERE h.from_account = a.id AND h.files_gone = 0) AS stored,
                a.pass IS NOT NULL,
                (SELECT group_concat(department, ',') FROM members m WHERE m.account = a.id)
              FROM accounts a WHERE {filter} {order} LIMIT ?5 OFFSET ?6"

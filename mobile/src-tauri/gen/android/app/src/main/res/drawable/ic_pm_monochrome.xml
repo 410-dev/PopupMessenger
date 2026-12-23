@@ -1,15 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Themed icon (Android 13+): one colour, the system tints it. Lines and dot are cut out. -->
+<!-- From brand/icon-full.svg. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#FF000000"
-        android:fillType="evenOdd"
-        android:pathData="M37,39H67A8,8 0 0 1 75,47V61A8,8 0 0 1 67,69H50L40,78V69H37A8,8 0 0 1 29,61V47A8,8 0 0 1 37,39ZM39,48h22a2,2 0 0 1 0,4h-22a2,2 0 0 1 0,-4zM39,56h13a2,2 0 0 1 0,4h-13a2,2 0 0 1 0,-4z" />
-    <path
-        android:fillColor="#FF000000"
-        android:pathData="M73,34a6,6 0 1 1 0,12a6,6 0 1 1 0,-12z" />
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="-0.5" android:translateY="-2">
+        <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M39 31H64L80 47V62A10 10 0 0 1 70 72H50L38.6 81.6A1.6 1.6 0 0 1 36 80.4V71.5A10 10 0 0 1 29 62V41A10 10 0 0 1 39 31ZM41 48.2H58A2.3 2.3 0 0 1 58 52.8H41A2.3 2.3 0 0 1 41 48.2ZM41 57.7H68A2.3 2.3 0 0 1 68 62.3H41A2.3 2.3 0 0 1 41 57.7Z" />
+    </group>
 </vector>

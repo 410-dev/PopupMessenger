@@ -105,6 +105,8 @@ fn router(server: Arc<Server>, portal: bool) -> Router {
     api.route("/", get(index))
         .route("/user.js", get(user_js))
         .route("/style.css", get(style_css))
+        .route("/favicon.svg", get(favicon))
+        .route("/favicon.ico", get(favicon_ico))
         .route("/api/me/session", get(session_info))
         .route("/api/me/login", post(login))
         .route("/api/me/logout", post(logout))
@@ -115,6 +117,7 @@ fn router(server: Arc<Server>, portal: bool) -> Router {
         .route("/api/me/activity", get(activity))
         .route("/api/me/sso", post(sso::link).delete(sso::unlink))
         .route("/api/me/device-code", post(sso::device_code))
+        .route("/api/me/app-login/{code}", get(sso::app_info).post(sso::app_answer))
         .route("/sso/login", get(sso::login))
         .route("/sso/connected", get(sso::connected))
         .route("/sso/{tenancy}/callback", get(sso::answer))
@@ -283,6 +286,15 @@ async fn index() -> Response {
 
 async fn user_js() -> Response {
     asset("text/javascript; charset=utf-8", include_str!("../web/user.js"), "no-cache")
+}
+
+pub(crate) async fn favicon() -> Response {
+    asset("image/svg+xml", include_str!("../web/favicon.svg"), "public, max-age=86400")
+}
+
+/// For browsers that ask for it without looking at the page.
+pub(crate) async fn favicon_ico() -> Response {
+    asset("image/x-icon", include_bytes!("../web/favicon.ico").as_slice(), "public, max-age=86400")
 }
 
 async fn style_css() -> Response {

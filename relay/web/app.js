@@ -1224,6 +1224,11 @@ const POLICY = [
     { p: 'policy.retention_hours.files', t: '첨부파일 보관 시간', type: 'num', min: 1, max: 87600, unit: '시간', help: '쪽지 보관 시간보다 길게 정해도 쪽지 보관 시간으로 맞춰집니다' },
     { p: 'account_quota_mb', t: '계정별 저장 한도', type: 'num', min: 0, unit: 'MB', help: '보낸 계정 기준. 0이면 무제한. 계정마다 따로 정할 수 있습니다. Tenancy 전체 한도는 서버 총괄 관리자가 정합니다' },
   ]],
+  ['채팅', [
+    { p: 'policy.chat.enabled', t: '채팅 사용', type: 'bool', label: '1:1 채팅과 그룹 채팅을 쓸 수 있음', help: '채팅은 쪽지와 달리 받은 뒤에도 서버에 남고, 참여자 모두가 이전 대화를 볼 수 있습니다. 암호화 단계를 따라 평문 또는 종단간 암호화된 상태로 저장합니다' },
+    { p: 'policy.chat.text_days', t: '대화 보관 기간', type: 'num', min: 0, max: 3650, unit: '일', dep: 'policy.chat.enabled', help: '0이면 계속 보관합니다. 지나면 서버에서 삭제합니다' },
+    { p: 'policy.chat.files_days', t: '채팅 첨부 보관 기간', type: 'num', min: 0, max: 3650, unit: '일', dep: 'policy.chat.enabled', help: '0이면 대화와 함께 보관합니다. 대화 보관 기간보다 길 수 없습니다' },
+  ]],
   ['다른 Tenancy와 주고받기', [
     { p: 'exchange.send_local', t: '같은 서버로 보내기', type: 'bool', label: '이 서버의 다른 Tenancy로 쪽지와 첨부파일을 보낼 수 있음' },
     { p: 'exchange.receive_local', t: '같은 서버에서 받기', type: 'bool', label: '이 서버의 다른 Tenancy에서 보낸 쪽지와 첨부파일을 받음' },
@@ -1866,6 +1871,10 @@ function showToken(token) {
 // ---------------------------------------------------------------- English dictionary
 // Korean source string → English. Keep keys exactly as written in the code.
 const EN = {
+  '채팅': "Chat", '채팅 사용': "Enable chat", '1:1 채팅과 그룹 채팅을 쓸 수 있음': "People can use direct and group chats",
+  '채팅은 쪽지와 달리 받은 뒤에도 서버에 남고, 참여자 모두가 이전 대화를 볼 수 있습니다. 암호화 단계를 따라 평문 또는 종단간 암호화된 상태로 저장합니다': "Unlike notes, chats stay on the server after delivery and every member can read earlier messages. They are stored in plain text or end-to-end encrypted, following the encryption level",
+  '대화 보관 기간': "Chat retention", '0이면 계속 보관합니다. 지나면 서버에서 삭제합니다': "0 keeps messages for good. Older ones are deleted from the server",
+  '채팅 첨부 보관 기간': "Chat attachment retention", '0이면 대화와 함께 보관합니다. 대화 보관 기간보다 길 수 없습니다': "0 keeps attachments as long as their message. Never longer than the chat retention",
   // SSO
   '사용자가 SSO(OpenID Connect) 계정으로 포털에 로그인하고, 비밀번호 대신 일회용 코드로 앱을 연결합니다': "People sign in to the portal with an SSO (OpenID Connect) account and connect apps with a one-time code instead of a password",
   '닫힘 — 본인이 연결한 계정만': "Closed — only accounts linked by their owners", '승인제 — 계정을 만들고 관리자가 승인 (기본)': "Approval — creates an account for an administrator to approve (default)",

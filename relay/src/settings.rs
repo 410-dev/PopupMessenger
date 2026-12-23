@@ -44,6 +44,22 @@ pub struct Retention {
     pub files: u32,
 }
 
+/// Chat rooms, whose messages stay on the server (protocol 11).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chat {
+    pub enabled: bool,
+    /// Days messages and their attachments are kept (0 = for good).
+    pub text_days: u32,
+    pub files_days: u32,
+}
+
+impl Default for Chat {
+    fn default() -> Self {
+        Self { enabled: true, text_days: 0, files_days: 30 }
+    }
+}
+
 /// Sent to clients in `hello` and `event: policy`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -58,6 +74,7 @@ pub struct Policy {
     pub encryption: Encryption,
     pub retention_hours: Retention,
     pub contacts: Contacts,
+    pub chat: Chat,
 }
 
 impl Default for Policy {
@@ -76,6 +93,7 @@ impl Default for Policy {
                 files: 72,
             },
             contacts: Contacts::All,
+            chat: Chat::default(),
         }
     }
 }
@@ -154,6 +172,12 @@ impl Settings {
         p.max_devices = p.max_devices.clamp(1, MAX_DEVICES_CAP);
         p.retention_hours.text = p.retention_hours.text.clamp(1, MAX_RETENTION_HOURS);
         p.retention_hours.files = p.retention_hours.files.clamp(1, p.retention_hours.text);
+        p.chat.text_days = p.chat.text_days.min(3650);
+        p.chat.files_days = p.chat.files_days.min(3650);
+        // Attachments never outlive their message.
+        if p.chat.text_days > 0 && (p.chat.files_days == 0 || p.chat.files_days > p.chat.text_days) {
+            p.chat.files_days = p.chat.text_days;
+        }
         if !p.force_relay {
             p.block_direct_outsiders = false;
         }

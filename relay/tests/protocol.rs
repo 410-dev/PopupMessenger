@@ -1494,3 +1494,287 @@ async fn sso_setup_rules() {
         assert!(!cookies.iter().any(|c| c.starts_with("relay_user=")), "{path}");
     }
 }
+
+// ---------------------------------------------------------------- chat rooms
+
+fn chat_policy(encryption: Encryption) -> impl FnOnce(&mut Settings) {
+    move |s| {
+        s.policy.auth = Auth::Password;
+        s.policy.registration = Registration::Open;
+        s.policy.encryption = encryption;
+        s.policy.contacts = Contacts::Lookup;
+    }
+}
+
+/// Registers `user` with device `<user>1` and returns the connection, account and session.
+async fn join_as(r: &Running, user: &str, pubkey: &str) -> (Client, String, String) {
+    let mut c = Client::tls(r).await;
+    c.hello().await;
+    let mut reg = login(&format!("{user}1"), Some((user, "chat-pass-1")));
+    reg["t"] = json!("register");
+    reg["pubkey"] = json!(pubkey);
+    let l = c.req(reg).await;
+    assert_eq!(l["t"], "login", "{l}");
+    (c, l["account"].as_str().unwrap().into(), l["session"].as_str().unwrap().into())
+}
+
+fn say(room: &Value, id: &str, text: &str) -> Value {
+    json!({ "t": "chat_send", "room": room, "id": id, "files": [], "body": { "enc": "none", "text": text } })
+}
+
+async fn transfer_tls(r: &Running, session: &str) -> Client {
+    let mut c = Client::tls(r).await;
+    c.hello().await;
+    assert_eq!(c.req(json!({ "t": "auth", "session": session })).await["t"], "ok");
+    c
+}
+
+#[tokio::test]
+async fn chat_rooms_keep_history_on_the_server() {
+    let r = server(chat_policy(Encryption::Tls)).await;
+    let (mut a, a_acc, a_ses) = join_as(&r, "ann", "").await;
+    let (mut b, b_acc, _) = join_as(&r, "bob", "").await;
+    let (mut c, c_acc, c_ses) = join_as(&r, "cat", "").await;
+
+    // On a "lookup" server only people one may see can be talked to.
+    let no = a.req(json!({ "t": "room_create", "kind": "direct", "members": [b_acc] })).await;
+    assert_eq!(no["code"], "unknown_user");
+    for u in ["bob", "cat"] {
+        a.req(json!({ "t": "lookup", "query": u })).await;
+    }
+    let d = a.req(json!({ "t": "room_create", "kind": "direct", "members": [b_acc] })).await;
+    let d2 = b.req(json!({ "t": "room_create", "kind": "direct", "members": [a_acc] })).await;
+    assert_eq!(d["room"]["id"], d2["room"]["id"], "one direct room per pair: {d2}");
+
+    let g = a.req(json!({ "t": "room_create", "kind": "group", "name": "팀", "members": [b_acc] })).await;
+    let room = g["room"]["id"].clone();
+    assert_eq!(g["room"]["name"], "팀");
+    let sent = a.req(say(&room, "msg00001", "hello")).await;
+    assert_eq!(sent["t"], "chat_sent", "{sent}");
+    let again = a.req(say(&room, "msg00001", "hello")).await;
+    assert_eq!(again["msg"]["seq"], sent["msg"]["seq"], "sent once: {again}");
+    let ev = b.wait_event("chat").await;
+    assert_eq!((ev["msg"]["body"]["text"].clone(), ev["msg"]["from"].clone()), (json!("hello"), json!(a_acc)));
+
+    // Outsiders can neither read nor write.
+    assert_eq!(c.req(json!({ "t": "chat_history", "room": room })).await["code"], "not_found");
+    assert_eq!(c.req(say(&room, "msg00002", "x")).await["code"], "not_found");
+    assert_eq!(c.req(json!({ "t": "room_invite", "room": room, "members": [c_acc] })).await["code"], "not_found");
+
+    let list = b.req(json!({ "t": "rooms" })).await;
+    let mine = |l: &Value, id: &Value| l["list"].as_array().unwrap().iter().find(|x| x["id"] == *id).cloned();
+    assert_eq!(mine(&list, &room).unwrap()["unread"], 1);
+    b.req(json!({ "t": "chat_read", "room": room, "seq": sent["msg"]["seq"] })).await;
+    let ev = a.wait_event("chat_read").await;
+    assert_eq!((ev["account"].clone(), ev["read"].clone()), (json!(b_acc), sent["msg"]["seq"].clone()));
+    assert_eq!(mine(&b.req(json!({ "t": "rooms" })).await, &room).unwrap()["unread"], 0);
+    b.req(json!({ "t": "chat_typing", "room": room })).await;
+    assert_eq!(a.wait_event("chat_typing").await["account"], json!(b_acc));
+
+    // An attachment, uploaded once and downloaded by a member.
+    let data: Vec<u8> = (0..400_000u32).map(|i| (i % 241) as u8).collect();
+    let mut t = transfer_tls(&r, &a_ses).await;
+    let mut m = say(&room, "msg00003", "file");
+    m["files"] = json!([{ "size": data.len() }]);
+    m["body"]["names"] = json!(["a.bin"]);
+    assert_eq!(a.req(m.clone()).await["code"], "bad_request", "not on the control connection");
+    assert_eq!(t.req(m).await["t"], "ready");
+    t.io.write_all(&data).await.unwrap();
+    t.io.flush().await.unwrap();
+    let done = frame::read(&mut t.io, T).await.unwrap().unwrap();
+    assert_eq!(done["t"], "chat_sent", "{done}");
+    let mut other = transfer_tls(&r, &c_ses).await;
+    let get = json!({ "t": "chat_fetch", "id": "msg00003", "idx": 0 });
+    assert_eq!(other.req(get.clone()).await["code"], "not_found", "not a member");
+
+    // Someone invited reads what was said before, without it counting as unread.
+    a.req(json!({ "t": "room_invite", "room": room, "members": [c_acc] })).await;
+    c.wait_event("room").await;
+    let h = c.req(json!({ "t": "chat_history", "room": room })).await;
+    let texts: Vec<&str> = h["list"].as_array().unwrap().iter().filter_map(|m| m["body"]["text"].as_str()).collect();
+    assert_eq!(texts, ["hello", "file"]);
+    assert_eq!(mine(&c.req(json!({ "t": "rooms" })).await, &room).unwrap()["unread"], 0);
+    assert_eq!(other.req(get.clone()).await["size"], data.len());
+    let mut got = vec![0; data.len()];
+    other.io.read_exact(&mut got).await.unwrap();
+    assert_eq!(got, data);
+
+    // Pages, newest last.
+    let p1 = c.req(json!({ "t": "chat_history", "room": room, "limit": 2 })).await;
+    let p1l = p1["list"].as_array().unwrap();
+    assert!(p1["more"] == true && p1l.len() == 2 && p1l[0]["seq"].as_i64() < p1l[1]["seq"].as_i64());
+
+    // Taking a message back: only one's own; it shows up as a change, without its content.
+    let rev = mine(&c.req(json!({ "t": "rooms" })).await, &room).unwrap()["rev"].clone();
+    assert_eq!(b.req(json!({ "t": "chat_delete", "room": room, "id": "msg00003" })).await["code"], "not_found");
+    assert_eq!(a.req(json!({ "t": "chat_delete", "room": room, "id": "msg00003" })).await["t"], "ok");
+    let ch = c.req(json!({ "t": "chat_history", "room": room, "since": rev })).await;
+    let ch = ch["list"].as_array().unwrap().clone();
+    assert!(ch.len() == 1 && ch[0]["deleted"] == true && ch[0]["body"] == json!({}), "{ch:?}");
+    assert_eq!(other.req(get).await["code"], "not_found");
+    assert!(!r.server.dir.join("chat/msg00003").exists());
+
+    // Leaving.
+    assert_eq!(c.req(json!({ "t": "room_leave", "room": room })).await["t"], "ok");
+    assert_eq!(c.req(json!({ "t": "chat_history", "room": room })).await["code"], "not_found");
+
+    // Retention: for good by default, then by policy.
+    let far = store::now_ms() + 100 * 86_400_000;
+    assert_eq!(janitor::sweep(&r.server, far).messages, 0);
+    let mut s = r.server.settings();
+    s.policy.chat.text_days = 10;
+    s.policy.chat.files_days = 0;
+    let s = r.server.set_settings(s);
+    assert_eq!(s.policy.chat.files_days, 10, "attachments never outlive the text");
+    assert!(janitor::sweep(&r.server, far).messages > 0);
+    let h = a.req(json!({ "t": "chat_history", "room": room })).await;
+    assert_eq!(h["list"].as_array().unwrap().len(), 0);
+
+    // Switched off.
+    let mut s = r.server.settings();
+    s.policy.chat.enabled = false;
+    r.server.set_settings(s);
+    assert_eq!(a.req(json!({ "t": "rooms" })).await["code"], "policy");
+}
+
+#[tokio::test]
+async fn chat_quota_counts_attachments() {
+    let r = server(|s| {
+        chat_policy(Encryption::Tls)(s);
+        s.account_quota_mb = 1;
+    })
+    .await;
+    let (mut a, a_acc, a_ses) = join_as(&r, "ann", "").await;
+    let d = a.req(json!({ "t": "room_create", "kind": "direct", "members": [a_acc] })).await;
+    assert_eq!(d["room"]["members"].as_array().unwrap().len(), 1, "a room of one's own: {d}");
+    let mut t = transfer_tls(&r, &a_ses).await;
+    let file = vec![7u8; 700_000];
+    let msg = |id: &str| json!({ "t": "chat_send", "room": d["room"]["id"], "id": id, "files": [{ "size": 700_000 }], "body": { "enc": "none" } });
+    assert_eq!(t.req(msg("quota001")).await["t"], "ready");
+    t.io.write_all(&file).await.unwrap();
+    t.io.flush().await.unwrap();
+    assert_eq!(frame::read(&mut t.io, T).await.unwrap().unwrap()["t"], "chat_sent");
+    assert_eq!(t.req(msg("quota002")).await["code"], "quota");
+}
+
+#[tokio::test]
+async fn e2ee_rooms_share_keys_and_rekey() {
+    let r = server(chat_policy(Encryption::E2ee)).await;
+    let (mut a, _, _) = join_as(&r, "ann", "pk-a").await;
+    let (mut b, b_acc, _) = join_as(&r, "bob", "pk-b").await;
+    a.req(json!({ "t": "lookup", "query": "bob" })).await;
+    let make = json!({ "t": "room_create", "kind": "group", "members": [b_acc], "name": "plain" });
+    assert_eq!(a.req(make).await["code"], "policy", "names are not sent in the clear");
+    let g = a.req(json!({ "t": "room_create", "kind": "group", "members": [b_acc] })).await;
+    let room = g["room"]["id"].clone();
+    let sealed = |id: &str, epoch: i64| json!({ "t": "chat_send", "room": room, "id": id, "files": [], "body": { "enc": "x", "epoch": epoch, "nonce": "n", "data": "d" } });
+    let put = |epoch: i64, create: bool, keys: Value| json!({ "t": "chat_key_put", "room": room, "epoch": epoch, "create": create, "keys": keys });
+
+    assert_eq!(a.req(say(&room, "plain001", "x")).await["code"], "policy");
+    assert_eq!(a.req(sealed("sealed01", 1)).await["code"], "rekey", "no key yet");
+    let k = a.req(put(1, true, json!({ "ann1": "ka1", "bob1": "kb1", "stranger": "x" }))).await;
+    assert_eq!(k["t"], "ok", "{k}");
+    assert_eq!(b.req(put(1, true, json!({ "bob1": "other" }))).await["code"], "epoch", "someone was first");
+    assert_eq!(a.req(sealed("sealed01", 1)).await["t"], "chat_sent");
+    b.wait_event("chat_keys").await;
+    let mine = b.req(json!({ "t": "chat_keys" })).await;
+    assert_eq!((mine["list"][0]["key"].clone(), mine["list"][0]["from_device"].clone()), (json!("kb1"), json!("ann1")));
+
+    // A new device of bob's asks; a device with the key learns who lacks it.
+    let mut b2 = Client::tls(&r).await;
+    b2.hello().await;
+    let mut l = login("bob2", Some(("bob", "chat-pass-1")));
+    l["pubkey"] = json!("pk-b2");
+    assert_eq!(b2.req(l).await["t"], "login");
+    assert_eq!(b2.req(put(1, false, json!({ "bob2": "fake" }))).await["code"], "bad_request", "cannot give what it lacks");
+    b2.req(json!({ "t": "rooms" })).await;
+    a.wait_event("chat_want").await;
+    let want = a.req(json!({ "t": "chat_missing" })).await;
+    assert_eq!(want["list"].as_array().unwrap().len(), 1, "{want}");
+    assert_eq!((want["list"][0]["device"].clone(), want["list"][0]["epoch"].clone()), (json!("bob2"), json!(1)));
+    a.req(put(1, false, json!({ "bob2": "kb2", "bob1": "overwritten?" }))).await;
+    assert_eq!(b2.req(json!({ "t": "chat_keys" })).await["list"][0]["key"], "kb2");
+    assert_eq!(b.req(json!({ "t": "chat_keys" })).await["list"][0]["key"], "kb1", "kept");
+    // One it cannot open is dropped and asked for again.
+    b2.req(json!({ "t": "chat_key_drop", "room": room, "epoch": 1 })).await;
+    assert_eq!(a.req(json!({ "t": "chat_missing" })).await["list"][0]["device"], "bob2");
+
+    // Bob leaves: his devices lose the keys and the next message needs a new one.
+    assert_eq!(b.req(json!({ "t": "room_leave", "room": room })).await["t"], "ok");
+    assert_eq!(b.req(json!({ "t": "chat_keys" })).await["list"], json!([]));
+    assert_eq!(a.req(sealed("sealed02", 1)).await["code"], "rekey");
+    assert_eq!(a.req(put(2, true, json!({ "ann1": "ka2", "bob1": "no longer" }))).await["t"], "ok");
+    assert_eq!(a.req(sealed("sealed02", 2)).await["t"], "chat_sent");
+    let n: i64 = r.server.unmigrated().db().query_row("SELECT COUNT(*) FROM room_keys WHERE device LIKE 'bob%'", [], |x| x.get(0)).unwrap();
+    assert_eq!(n, 0);
+
+    // A device whose key pair changed gets everything again.
+    let mut l = login("ann1", None);
+    l["pubkey"] = json!("pk-new");
+    let mut a = Client::tls(&r).await;
+    a.hello().await;
+    assert_eq!(a.req(l).await["t"], "login");
+    assert_eq!(a.req(json!({ "t": "chat_keys" })).await["list"], json!([]));
+}
+
+#[tokio::test]
+async fn apps_sign_in_through_a_browser() {
+    let r = server(|s| {
+        s.policy.auth = Auth::Password;
+        s.policy.registration = Registration::Open;
+        s.policy.encryption = Encryption::Plain;
+    })
+    .await;
+    let mut c = Client::plain(&r).await;
+    c.hello().await;
+    let mut reg = login("sa1", Some(("sara", "app-login-1")));
+    reg["t"] = json!("register");
+    assert_eq!(c.req(reg).await["t"], "login");
+    let ask = |v: Value| {
+        let r = &r;
+        async move {
+            let mut c = Client::plain(r).await;
+            let h = c.hello().await;
+            (h, c.req(v).await)
+        }
+    };
+    let begin = json!({ "t": "app_login", "name": "New phone" });
+    let (h, no) = ask(begin.clone()).await;
+    assert_eq!((h["tenancy"]["sso"].clone(), no["code"].clone()), (json!(false), json!("policy")));
+    let conf = json!({ "issuer": "https://sso.test", "client_id": "x", "client_secret": "y", "signup": "closed", "base": "https://relay.test" });
+    store::kv_set(&r.server.unmigrated().db(), "sso", &conf.to_string());
+
+    let (h, a) = ask(begin.clone()).await;
+    assert_eq!(h["tenancy"]["sso"], true);
+    let code = a["code"].as_str().unwrap().replace('-', "");
+    assert_eq!(a["url"], json!(format!("https://relay.test/sso/login?tenancy=unmigrated&app={code}")));
+    let poll = json!({ "t": "app_login", "poll": a["poll"] });
+
+    let csrf = ("X-Relay-User", "1");
+    let cred = json!({ "username": "sara", "password": "app-login-1" });
+    let (_, cookies, _) = http_at(r.relay_addr, "POST", "/api/me/login", None, Some(cred), &[csrf]).await;
+    let path = format!("/api/me/app-login/{code}");
+    let (st, _, _) = http_at(r.relay_addr, "GET", &path, None, None, &[]).await;
+    assert_eq!(st, 401);
+    let (st, _, v) = http_at(r.relay_addr, "GET", &path, Some(&cookies[0]), None, &[]).await;
+    assert_eq!((st, v["name"].clone(), v["code"].clone()), (200, json!("New phone"), a["code"].clone()));
+    let allow = json!({ "allow": true });
+    let (st, _, _) = http_at(r.relay_addr, "POST", &path, Some(&cookies[0]), Some(allow.clone()), &[]).await;
+    assert_eq!(st, 403, "CSRF header required");
+    // The app is already waiting when the person approves.
+    let (got, (st, _, _)) = tokio::join!(ask(poll.clone()), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        http_at(r.relay_addr, "POST", &path, Some(&cookies[0]), Some(allow), &[csrf]).await
+    });
+    assert_eq!(st, 200);
+    let got = got.1;
+    assert_eq!(got["user"], "sara", "{got}");
+    let (_, l) = ask(login("sa2", Some(("sara", got["pass"].as_str().unwrap())))).await;
+    assert_eq!(l["username"], "sara", "{l}");
+    assert_eq!(ask(poll).await.1["code"], "not_found", "told once");
+
+    let (_, a) = ask(begin).await;
+    let path = format!("/api/me/app-login/{}", a["code"].as_str().unwrap().replace('-', ""));
+    http_at(r.relay_addr, "POST", &path, Some(&cookies[0]), Some(json!({ "allow": false })), &[csrf]).await;
+    assert_eq!(ask(json!({ "t": "app_login", "poll": a["poll"] })).await.1["code"], "auth_failed");
+}

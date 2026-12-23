@@ -10,6 +10,7 @@
 
 use crate::admin::{self, Scope};
 use crate::portal::{self, ApiErr, ConnInfo, Me};
+use crate::relay::{perr, PErr};
 use crate::settings::{Auth, Encryption};
 use crate::store::{self, now_ms};
 use crate::tenant::Tenant;
@@ -88,7 +89,7 @@ enum Kind {
     /// An admin registers this relay at `issuer`.
     Connect { issuer: String, actor: String },
     /// A person signs in, or links the SSO account to the account given here.
-    Login { nonce: String, link: Option<String>, browser: String },
+    Login { nonce: String, link: Option<String>, browser: String, app: String },
 }
 
 struct Flow {
@@ -164,7 +165,7 @@ impl Fail {
     }
 }
 
-fn http() -> Result<&'static reqwest::Client, String> {
+pub(crate) fn http() -> Result<&'static reqwest::Client, String> {
     static HTTP: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     HTTP.get_or_init(|| {
         use tokio_rustls::rustls;
@@ -276,7 +277,7 @@ fn failed(f: Fail, secure: bool) -> Response {
 }
 
 /// Where to send the browser, and the cookie value that ties the answer to it.
-async fn begin(server: &Server, tn: &Tenant, link: Option<String>) -> Result<(String, String), Fail> {
+async fn begin(server: &Server, tn: &Tenant, link: Option<String>, app: String) -> Result<(String, String), Fail> {
     let c = config(tn).filter(|_| enabled(tn)).ok_or_else(|| Fail::new("off", &tn.id))?;
     let m = metadata(&c.issuer).await.map_err(|e| Fail::new("unreachable", e))?;
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
@@ -293,7 +294,7 @@ async fn begin(server: &Server, tn: &Tenant, link: Option<String>) -> Result<(St
             verifier: verifier.secret().clone(),
             base: c.base,
             expires: now_ms() + FLOW_MS,
-            kind: Kind::Login { nonce: nonce.secret().clone(), link, browser: store::sha256_hex(browser.as_bytes()) },
+            kind: Kind::Login { nonce: nonce.secret().clone(), link, app, browser: store::sha256_hex(browser.as_bytes()) },
         },
     );
     Ok((url.to_string(), browser))
@@ -306,6 +307,9 @@ pub struct LoginQ {
     tenancy: String,
     #[serde(default)]
     again: String,
+    /// An app waiting to be signed in (`app_begin`).
+    #[serde(default)]
+    app: String,
 }
 
 pub async fn login(State(server): State<Arc<Server>>, Extension(c): Extension<ConnInfo>, h: HeaderMap, Query(q): Query<LoginQ>) -> Response {
@@ -318,15 +322,16 @@ pub async fn login(State(server): State<Arc<Server>>, Extension(c): Extension<Co
     if !sec && tn.settings().policy.encryption != Encryption::Plain {
         return failed(Fail::new("insecure", &tn.id), sec);
     }
+    let app = if valid_code(&q.app) { q.app } else { String::new() };
     // The answer arrives at the registered address, so the cookie must be set there.
     let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
     if conf.base.split_once("://").map(|x| x.1) != Some(host) {
         if !q.again.is_empty() {
             return failed(Fail::new("address", format!("host {host:?}, registered {}", conf.base)), sec);
         }
-        return to(&format!("{}/sso/login?tenancy={}&again=1", conf.base, tn.id), &[]);
+        return to(&format!("{}/sso/login?tenancy={}&again=1&app={app}", conf.base, tn.id), &[]);
     }
-    match begin(&server, &tn, None).await {
+    match begin(&server, &tn, None, app).await {
         Ok((url, browser)) => to(&url, &[browser_cookie(&browser, sec)]),
         Err(f) => failed(f, sec),
     }
@@ -354,9 +359,11 @@ pub async fn answer(
     let sec = portal::secure(&server, &c, &h);
     let ip = portal::client_ip(&server, &c, &h);
     match finish(&server, &h, &tenancy, q, &ip).await {
-        Ok(Some((tn, account, username))) => {
+        Ok(Some((tn, account, username, app))) => {
             let cookie = portal::open_session(&server, &tn, &account, &username, sec, true);
-            to("/", &[cookie, browser_cookie("", sec)])
+            // Someone signing in an app still has to approve it there (user.js).
+            let next = if app.is_empty() { "/".to_string() } else { format!("/?app={app}") };
+            to(&next, &[cookie, browser_cookie("", sec)])
         }
         Ok(None) => to("/?sso=linked", &[browser_cookie("", sec)]),
         Err(f) => failed(f, sec),
@@ -364,10 +371,10 @@ pub async fn answer(
 }
 
 /// The account that signed in, or `None` when the SSO account was linked to a signed-in one.
-async fn finish(server: &Server, h: &HeaderMap, tenancy: &str, q: Answer, ip: &str) -> Result<Option<(Arc<Tenant>, String, String)>, Fail> {
+async fn finish(server: &Server, h: &HeaderMap, tenancy: &str, q: Answer, ip: &str) -> Result<Option<(Arc<Tenant>, String, String, String)>, Fail> {
     let state = |d: &str| Fail::new("state", d);
     let flow = server.sso.take(&q.state).ok_or_else(|| state("unknown state"))?;
-    let Kind::Login { nonce, link, browser } = flow.kind else { return Err(state("not a sign-in")) };
+    let Kind::Login { nonce, link, browser, app } = flow.kind else { return Err(state("not a sign-in")) };
     let mine = portal::cookie(h, COOKIE).is_some_and(|v| store::sha256_hex(v.as_bytes()) == browser);
     if !mine || flow.tenancy != tenancy {
         return Err(state("started in another browser"));
@@ -425,7 +432,7 @@ async fn finish(server: &Server, h: &HeaderMap, tenancy: &str, q: Answer, ip: &s
     let username = username.unwrap_or_else(|| account.clone());
     store::audit_for(&db, &format!("user:{username}"), "user_login", &format!("web (SSO) from {ip}"), &account);
     drop(db);
-    Ok(Some((tn, account, username)))
+    Ok(Some((tn, account, username, app)))
 }
 
 fn link_account(tn: &Tenant, account: &str, issuer: &str, subject: &str, login_id: &str) -> Result<(), Fail> {
@@ -523,7 +530,7 @@ pub async fn link(State(server): State<Arc<Server>>, Extension(c): Extension<Con
     if conf.base.split_once("://").map(|x| x.1) != Some(host) {
         return Err(portal::bad(format!("{} 주소로 접속해서 연결하세요", conf.base)));
     }
-    let (url, browser) = begin(&server, &me.tn, Some(me.account.clone())).await.map_err(|f| {
+    let (url, browser) = begin(&server, &me.tn, Some(me.account.clone()), String::new()).await.map_err(|f| {
         eprintln!("sso: {}: {}", f.code, f.detail);
         portal::bad("SSO 서버에 연결하지 못했습니다")
     })?;
@@ -573,6 +580,124 @@ fn new_code() -> String {
 
 fn pretty(code: &str) -> String {
     format!("{}-{}-{}", &code[..4], &code[4..8], &code[8..])
+}
+
+fn valid_code(c: &str) -> bool {
+    c.len() == 12 && c.bytes().all(|b| ALPHABET.contains(&b))
+}
+
+// ---------------------------------------------------------------- signing an app in
+//
+// Like the OAuth device flow: the app opens a browser at `url` and waits. The person signs
+// in there and approves the device they see, with the code the app shows, so that a link
+// sent by someone else does not quietly add that someone's device. The app then gets a
+// username and a one-time device code and logs in the usual way.
+
+struct AppLogin {
+    tenancy: String,
+    /// Hash of the secret only the app has.
+    poll: String,
+    name: String,
+    ip: String,
+    expires: i64,
+    /// `Some(None)`: refused.
+    answer: Option<Option<(String, String)>>,
+}
+
+/// By code.
+#[derive(Default)]
+pub struct AppLogins {
+    map: Mutex<HashMap<String, AppLogin>>,
+    changed: tokio::sync::Notify,
+}
+
+impl AppLogins {
+    fn live(&self) -> std::sync::MutexGuard<'_, HashMap<String, AppLogin>> {
+        let mut m = self.map.lock().unwrap();
+        m.retain(|_, a| a.expires > now_ms());
+        m
+    }
+}
+
+pub fn app_begin(server: &Server, tn: &Tenant, name: &str, ip: &str) -> Result<Value, PErr> {
+    let c = config(tn).filter(|_| enabled(tn)).ok_or_else(|| perr("policy", "이 Tenancy는 SSO 로그인을 쓰지 않습니다"))?;
+    let (code, poll, expires) = (new_code(), store::token(), now_ms() + CODE_MS);
+    let mut m = server.app_logins.live();
+    if m.len() >= MAX_FLOWS || m.values().filter(|a| a.ip == ip).count() >= 20 {
+        return Err(perr("locked", "로그인 요청이 너무 많습니다. 잠시 뒤에 다시 시도하세요"));
+    }
+    m.insert(
+        code.clone(),
+        AppLogin {
+            tenancy: tn.id.clone(),
+            poll: store::sha256_hex(poll.as_bytes()),
+            name: name.to_string(),
+            ip: ip.to_string(),
+            expires,
+            answer: None,
+        },
+    );
+    let url = format!("{}/sso/login?tenancy={}&app={code}", c.base, tn.id);
+    Ok(json!({ "t": "app_login", "url": url, "code": pretty(&code), "poll": poll, "expires": expires }))
+}
+
+/// Waits up to 25 seconds for an answer; the app asks again after `pending`.
+pub async fn app_wait(server: &Server, tn: &Tenant, poll: &str) -> Result<Value, PErr> {
+    let hash = store::sha256_hex(poll.as_bytes());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let changed = server.app_logins.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable(); // before looking, so no answer is missed
+        {
+            let mut m = server.app_logins.live();
+            let code = m.iter().find(|(_, a)| a.poll == hash && a.tenancy == tn.id).map(|(c, _)| c.clone());
+            let code = code.ok_or_else(|| perr("not_found", "로그인 요청이 만료되었습니다. 다시 시도하세요"))?;
+            if m[&code].answer.is_some() {
+                return match m.remove(&code).and_then(|a| a.answer).flatten() {
+                    Some((user, pass)) => Ok(json!({ "t": "app_login", "user": user, "pass": pass })),
+                    None => Err(perr("auth_failed", "브라우저에서 로그인을 거부했습니다")),
+                };
+            }
+        }
+        if tokio::time::timeout_at(deadline, changed).await.is_err() {
+            return Ok(json!({ "t": "app_login", "pending": true }));
+        }
+    }
+}
+
+/// What the person is asked to approve.
+pub async fn app_info(State(server): State<Arc<Server>>, me: Me, Path(code): Path<String>) -> Res {
+    let m = server.app_logins.live();
+    let a = m
+        .get(&code)
+        .filter(|a| a.tenancy == me.tn.id && a.answer.is_none())
+        .ok_or_else(|| portal::bad("앱 로그인 요청이 없거나 만료되었습니다. 앱에서 다시 시도하세요"))?;
+    Ok(Json(json!({ "code": pretty(&code), "name": a.name, "ip": a.ip, "username": me.username, "tenancy": me.tn.name() })))
+}
+
+#[derive(Deserialize)]
+pub struct Approve {
+    allow: bool,
+}
+
+pub async fn app_answer(State(server): State<Arc<Server>>, me: Me, Path(code): Path<String>, Json(r): Json<Approve>) -> Res {
+    let mut m = server.app_logins.live();
+    let a = m
+        .get_mut(&code)
+        .filter(|a| a.tenancy == me.tn.id && a.answer.is_none())
+        .ok_or_else(|| portal::bad("앱 로그인 요청이 없거나 만료되었습니다. 앱에서 다시 시도하세요"))?;
+    a.answer = Some(r.allow.then(|| {
+        let pass = new_code();
+        let until = now_ms() + CODE_MS;
+        me.tn.device_codes.lock().unwrap().insert(me.account.clone(), (store::sha256_hex(pass.as_bytes()), until));
+        (me.username.clone(), pass)
+    }));
+    let detail = format!("{} from {}: {}", a.name, a.ip, if r.allow { "allowed" } else { "refused" });
+    drop(m);
+    store::audit_for(&me.tn.db(), &format!("user:{}", me.username), "app_login", &detail, &me.account);
+    server.app_logins.changed.notify_waiters();
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// Whether `pass` is the account's device code. A right one is used up.
@@ -790,5 +915,6 @@ mod tests {
         let c = new_code();
         assert!(c.len() == 12 && c.bytes().all(|b| ALPHABET.contains(&b)));
         assert_eq!(pretty("abcdefghjkmn"), "abcd-efgh-jkmn");
+        assert!(valid_code(&c) && !valid_code("abc") && !valid_code("abcdefghjkm&"));
     }
 }

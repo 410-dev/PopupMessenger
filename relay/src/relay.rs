@@ -36,7 +36,7 @@ pub struct PErr {
     pub extra: Value,
 }
 
-fn perr(code: &'static str, reason: impl Into<String>) -> PErr {
+pub(crate) fn perr(code: &'static str, reason: impl Into<String>) -> PErr {
     PErr {
         code,
         reason: reason.into(),
@@ -44,7 +44,7 @@ fn perr(code: &'static str, reason: impl Into<String>) -> PErr {
     }
 }
 
-fn err_frame(rid: &Value, e: &PErr) -> Value {
+pub(crate) fn err_frame(rid: &Value, e: &PErr) -> Value {
     let mut v = json!({ "t": "err", "rid": rid, "code": e.code, "reason": e.reason });
     if let Value::Object(x) = &e.extra {
         for (k, val) in x {
@@ -54,7 +54,7 @@ fn err_frame(rid: &Value, e: &PErr) -> Value {
     v
 }
 
-fn with_rid(mut v: Value, rid: &Value) -> Value {
+pub(crate) fn with_rid(mut v: Value, rid: &Value) -> Value {
     v["rid"] = rid.clone();
     v
 }
@@ -174,12 +174,15 @@ async fn session(
     let reply = json!({
         "t": "hello", "rid": rid, "proto": crate::PROTOCOL,
         "server": { "id": server.id, "name": s.server_name, "version": crate::version(), "domain": server.domain() },
-        "tenancy": { "id": tn.id, "name": tn.name() },
+        // `sso`: `app_login` works here. `push`: platforms this server can send push to.
+        "tenancy": { "id": tn.id, "name": tn.name(), "sso": crate::sso::enabled(&tn) },
+        "push": crate::push::platforms(),
         "transport": { "kind": transport, "ws_chunk": s.ws_chunk_kb as usize * 1024 },
         // "device_target": send `to` may name "<account>/<device>"; "hold": relay receive
         // setting; "tenancy": `hello` may name a tenancy; "address": `send` and `resolve`
-        // take addresses; "departments": the `departments` request.
-        "features": ["device_target", "hold", "tenancy", "address", "departments"],
+        // take addresses; "departments": the `departments` request; "chat": chat rooms;
+        // "app_login": signing in through a browser.
+        "features": ["device_target", "hold", "tenancy", "address", "departments", "chat", "app_login"],
         "policy": s.policy,
     });
     frame::write(&mut io, &reply).await?;
@@ -194,6 +197,7 @@ async fn session(
             control(server, tn, io, ip, tls, transport, app, req).await
         }
         Some("auth") => transfer(server, io, req).await,
+        Some("app_login") => app_login(server, tn, io, ip, req).await,
         _ => {
             frame::write(
                 &mut io,
@@ -205,6 +209,21 @@ async fn session(
             .await
         }
     }
+}
+
+/// Signing in through a browser (protocol 4.11): the first request gets an address to
+/// open and a secret; requests with that secret wait until someone approved there.
+async fn app_login(server: Arc<Server>, tn: Arc<Tenant>, mut io: Box<dyn Io>, ip: String, req: Value) -> Result<(), String> {
+    let rid = req["rid"].clone();
+    let r = match req["poll"].as_str() {
+        None => crate::sso::app_begin(&server, &tn, &s_field(&req, "name", 64), &ip),
+        Some(p) => crate::sso::app_wait(&server, &tn, p).await,
+    };
+    let v = match r {
+        Ok(v) => with_rid(v, &rid),
+        Err(e) => err_frame(&rid, &e),
+    };
+    frame::write(&mut io, &v).await
 }
 
 // ---------------------------------------------------------------- login
@@ -890,7 +909,13 @@ fn control_req(server: &Server, tn: &Tenant, me: &LoggedIn, t: &str, req: &Value
                 .execute("DELETE FROM expired WHERE device = ?1", [&me.device]);
             Ok(json!({ "t": "ok" }))
         }
-        _ => Err(perr("bad_request", format!("알 수 없는 요청: {t}"))),
+        "push_token" => {
+            let (platform, token) = (s_field(req, "platform", 16), s_field(req, "token", 5000));
+            crate::push::register(tn, &me.device, &platform, &token).map_err(|e| perr("bad_request", e))?;
+            Ok(json!({ "t": "ok" }))
+        }
+        _ => crate::chat::request(tn, &me.account, &me.device, t, req)
+            .unwrap_or_else(|| Err(perr("bad_request", format!("알 수 없는 요청: {t}")))),
     }
 }
 
@@ -971,6 +996,8 @@ async fn transfer(server: Arc<Server>, mut io: Box<dyn Io>, req: Value) -> Resul
         match req["t"].as_str().unwrap_or("") {
             "send" => send(&server, &tn, &mut io, &device, &account, &req).await?,
             "fetch" => fetch(&tn, &mut io, &device, &req).await?,
+            "chat_send" => crate::chat::send_files(&server, &tn, &mut io, &account, &device, &req).await?,
+            "chat_fetch" => crate::chat::fetch(&tn, &mut io, &account, &req).await?,
             "ack" => {
                 let mid = req["mid"].as_str().unwrap_or("");
                 let v = match ack(&tn, &device, mid) {
@@ -1204,42 +1231,7 @@ pub(crate) async fn send(
         }
     }
 
-    // Over all tenancies; taken before this tenancy's database lock (it locks each in turn).
-    let server_used = if total > 0 && s.storage_quota_mb > 0 {
-        server.stored_bytes()
-    } else {
-        0
-    };
-    let quota_err = if total > 0 {
-        let c = tn.db();
-        let (all, mine): (i64, i64) = c
-            .query_row(
-                "SELECT COALESCE(SUM(bytes), 0), COALESCE(SUM(CASE WHEN from_account = ?1 THEN bytes END), 0) FROM messages WHERE files_gone = 0",
-                [account],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap_or((0, 0));
-        let acct_quota: Option<i64> = c
-            .query_row("SELECT quota_mb FROM accounts WHERE id = ?1", [account], |r| r.get(0))
-            .optional()
-            .ok()
-            .flatten()
-            .flatten();
-        let mb = 1024 * 1024;
-        let acct_quota = acct_quota.map(|q| q as u64).unwrap_or(s.account_quota_mb);
-        let tenant_quota = tn.limits().storage_quota_mb;
-        if s.storage_quota_mb > 0 && server_used + total > s.storage_quota_mb * mb {
-            Some(perr("quota", "서버 저장 공간이 부족합니다"))
-        } else if tenant_quota > 0 && all as u64 + total > tenant_quota * mb {
-            Some(perr("quota", "이 Tenancy의 서버 저장 공간이 부족합니다"))
-        } else if acct_quota > 0 && mine as u64 + total > acct_quota * mb {
-            Some(perr("quota", "내 계정의 서버 보관 용량이 부족합니다"))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let quota_err = check_quota(server, tn, account, total).err();
     if let Some(e) = quota_err {
         return frame::write(io, &fail(e)).await;
     }
@@ -1366,6 +1358,7 @@ pub(crate) async fn send(
                 );
             }
         }
+        crate::push::note(&t.tn, &from_name, &t.devices);
         let mut r = json!({
             "to": t.to,
             "account": t.account,
@@ -1391,6 +1384,37 @@ pub(crate) async fn send(
         &json!({ "t": "sent", "rid": rid, "mid": mid, "result": result }),
     )
     .await
+}
+
+/// Whether `total` more attachment bytes of `account` fit the server's, the tenancy's
+/// and the account's storage.
+pub(crate) fn check_quota(server: &Server, tn: &Tenant, account: &str, total: u64) -> Result<(), PErr> {
+    if total == 0 {
+        return Ok(());
+    }
+    const MB: u64 = 1024 * 1024;
+    let s = tn.settings();
+    // Over all tenancies: locks each database in turn, so before taking this one's.
+    let used = if s.storage_quota_mb > 0 { server.stored_bytes() } else { 0 };
+    let tenant_quota = tn.limits().storage_quota_mb;
+    let c = tn.db();
+    let (all, mine) = store::stored(&c, account);
+    let own: Option<i64> = c
+        .query_row("SELECT quota_mb FROM accounts WHERE id = ?1", [account], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten()
+        .flatten();
+    let account_quota = own.map(|q| q as u64).unwrap_or(s.account_quota_mb);
+    if s.storage_quota_mb > 0 && used + total > s.storage_quota_mb * MB {
+        Err(perr("quota", "서버 저장 공간이 부족합니다"))
+    } else if tenant_quota > 0 && all + total > tenant_quota * MB {
+        Err(perr("quota", "이 Tenancy의 서버 저장 공간이 부족합니다"))
+    } else if account_quota > 0 && mine + total > account_quota * MB {
+        Err(perr("quota", "내 계정의 서버 보관 용량이 부족합니다"))
+    } else {
+        Ok(())
+    }
 }
 
 /// Hard-links (or copies) every file of `from` into `to`.
@@ -1457,7 +1481,7 @@ fn archive(
     );
 }
 
-async fn receive_files(
+pub(crate) async fn receive_files(
     io: &mut Box<dyn Io>,
     dir: &std::path::Path,
     sizes: &[u64],

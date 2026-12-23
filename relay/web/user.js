@@ -152,7 +152,7 @@ const ACTIONS = {
   user_device_kick: '기기 연결 끊기', user_device_delete: '기기 등록 해제',
   api_key_create: 'API 키 발급', api_key_revoke: 'API 키 폐기@@ev', relay_receive: '릴레이 수신 설정',
   account_moved_in: '다른 Tenancy에서 옮겨 옴',
-  sso_link: 'SSO 계정 연결', sso_unlink: 'SSO 연결 끊기', device_code: '기기 연결 코드 발급',
+  app_login: '앱 로그인 승인', sso_link: 'SSO 계정 연결', sso_unlink: 'SSO 연결 끊기', device_code: '기기 연결 코드 발급',
 };
 const TEN_KEY = 'relay-portal-tenancy';
 const ENC = { plain: '평문', tls: '서버 통신 암호화 (TLS)', e2ee: '종단간 암호화' };
@@ -177,7 +177,9 @@ const SSO_RESULTS = {
   full: '이 Tenancy의 사용자 수 한도에 도달했습니다. 관리자에게 알리세요.',
 };
 let ssoResult = new URLSearchParams(location.search).get('sso');
-if (ssoResult) history.replaceState(null, '', '/');
+// An app that opened this page to be signed in (sso.rs, app_begin).
+let appCode = (new URLSearchParams(location.search).get('app') || '').replace(/[^a-z0-9]/g, '').slice(0, 12);
+if (ssoResult || appCode) history.replaceState(null, '', '/');
 const ssoText = () => {
   const r = ssoResult && (Object.prototype.hasOwnProperty.call(SSO_RESULTS, ssoResult) ? ssoResult : 'server');
   ssoResult = null;
@@ -191,7 +193,7 @@ async function start() {
   const result = ssoText();
   if (S.user) {
     if (result) toast(result.text, !result.ok);
-    return home();
+    return appCode ? approveApp() : home();
   }
   const saved = store.get(TEN_KEY) || '';
   const tenancy = h('input', { type: 'text', autocomplete: 'organization', value: saved, placeholder: t('예: example') });
@@ -202,7 +204,7 @@ async function start() {
   const sso = S.sso && h('button', { class: 'btn', type: 'button', onclick: () => {
     const tn = tenancy.value.trim().toLowerCase();
     store.set(TEN_KEY, tn);
-    location.assign(`/sso/login?tenancy=${encodeURIComponent(tn)}`);
+    location.assign(`/sso/login?tenancy=${encodeURIComponent(tn)}${appCode ? `&app=${appCode}` : ''}`);
   } }, t('SSO로 로그인'));
   if (result) (result.ok ? toast(result.text) : err.append(result.text));
   async function go(e) {
@@ -231,6 +233,31 @@ async function start() {
         sso && h('div', { class: 'help' }, t('SSO로 로그인할 때는 Tenancy ID만 입력합니다.'))),
       h('div', { class: 'dlg-ft' }, btn, sso)))));
   (saved ? user : tenancy).focus();
+}
+
+// ---------------------------------------------------------------- signing an app in
+// The code is what tells one's own app from a link somebody else sent.
+async function approveApp() {
+  const code = appCode;
+  appCode = '';
+  const page = (...kids) => $app.replaceChildren(h('div', { class: 'login' },
+    h('div', { class: 'login-top' }, h('span', { class: 'brand' }, S.server_name), h('span', { class: 'sp' }), langPick(), themeBtn()),
+    h('div', { class: 'login-mid' }, h('div', { class: 'dlg' }, h('div', { class: 'dlg-hd' }, t('앱 로그인')), kids))));
+  let d;
+  try { d = await api('GET', `/api/me/app-login/${code}`); } catch (e) { fail(e); return home(); }
+  const answer = async (allow) => {
+    try { await api('POST', `/api/me/app-login/${code}`, { allow }); } catch (e) { fail(e); return home(); }
+    page(h('div', { class: 'dlg-bd' }, h('div', { class: 'dlg-title' }, h('div', { class: 'big' }, allow ? t('로그인했습니다') : t('거부했습니다'))),
+      h('div', { class: 'help' }, allow ? t('이 창을 닫고 PopupMessenger 앱으로 돌아가세요.') : t('앱은 이 계정에 추가되지 않았습니다.'))),
+    h('div', { class: 'dlg-ft' }, h('button', { class: 'btn', onclick: home }, t('내 계정 관리'))));
+  };
+  page(h('div', { class: 'dlg-bd' },
+    h('div', { class: 'dlg-title' }, h('div', { class: 'mu' }, t('앱에 보이는 코드와 같은지 확인하세요')), h('div', { class: 'big mono' }, d.code)),
+    props([[t('기기'), d.name || '—'], [t('요청한 IP'), d.ip], [t('계정'), `${d.username} (${d.tenancy})`]]),
+    h('div', { class: 'warnbox' }, t('직접 앱에서 로그인을 시작한 것이 아니거나 코드가 다르면 거부하세요. 허용하면 그 기기가 내 쪽지와 채팅을 읽을 수 있습니다.'))),
+  h('div', { class: 'dlg-ft' },
+    h('button', { class: 'btn pri', onclick: () => answer(true) }, t('허용')),
+    h('button', { class: 'btn', onclick: () => answer(false) }, t('거부'))));
 }
 
 // ---------------------------------------------------------------- portal
@@ -437,6 +464,12 @@ function activityPanel() {
 
 // ---------------------------------------------------------------- English dictionary
 const EN = {
+  '앱 로그인': "App sign-in", '로그인했습니다': "Signed in", '거부했습니다': "Refused", '허용': "Allow", '거부': "Refuse",
+  '앱 로그인 승인': "App sign-in answered",
+  '이 창을 닫고 PopupMessenger 앱으로 돌아가세요.': "Close this window and go back to the PopupMessenger app.",
+  '앱은 이 계정에 추가되지 않았습니다.': "The app was not added to this account.",
+  '앱에 보이는 코드와 같은지 확인하세요': "Check that the app shows the same code", '요청한 IP': "Requested from",
+  '직접 앱에서 로그인을 시작한 것이 아니거나 코드가 다르면 거부하세요. 허용하면 그 기기가 내 쪽지와 채팅을 읽을 수 있습니다.': "Refuse if you did not start this in the app yourself or the code differs. An allowed device can read your notes and chats.",
   '테마: 시스템 설정': "Theme: system", '테마: 밝게': "Theme: light", '테마: 어둡게': "Theme: dark",
   '방금': "just now", '{n}분 전': "{n} min ago", '{n}시간 전': "{n} h ago", '{n}일 전': "{n} d ago",
   '로그인이 필요합니다': "Please sign in", '닫기': "Close", '취소': "Cancel", '복사했습니다': "Copied", '복사': "Copy",
