@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS api_keys (
   hash TEXT NOT NULL, send INTEGER NOT NULL, receive INTEGER NOT NULL, created INTEGER NOT NULL,
   created_by TEXT NOT NULL DEFAULT '', last_used INTEGER, last_ip TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS api_keys_account ON api_keys(account);
+-- Which person at an SSO server owns an account (sso.rs).
+CREATE TABLE IF NOT EXISTS sso_links (
+  account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, issuer TEXT NOT NULL, subject TEXT NOT NULL,
+  login_id TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE (issuer, subject));
 ";
 
 /// Which account an audit row is about, derived from its actor

@@ -443,8 +443,9 @@ async fn login(tn: &Tenant, req: &Value, ip: &str, app: &str) -> Result<LoggedIn
                         .optional()
                         .ok()
                         .flatten();
-                    let ok =
-                        verify_password_async(pass, row.as_ref().and_then(|r| r.2.clone())).await;
+                    // A one-time code from the user portal works like the password.
+                    let ok = row.as_ref().is_some_and(|r| crate::sso::take_device_code(tn, &r.0, &pass))
+                        || verify_password_async(pass, row.as_ref().and_then(|r| r.2.clone())).await;
                     let Some((acc, uname, _)) = row.filter(|_| ok) else {
                         tn.login_failed(&user_key);
                         return Err(perr(

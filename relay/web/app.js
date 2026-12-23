@@ -444,6 +444,7 @@ const TENANT_PAGES = [
   ['audit', '감사 로그', pAudit],
   ['설정'],
   ['policy', '정책', pPolicy],
+  ['sso', 'SSO', pSso],
   ['admins', '관리자', pAdmins],
 ];
 // A server admin's pages with no tenancy picked.
@@ -1156,6 +1157,7 @@ const ACTIONS = {
   tenancy_purge: 'Tenancy 사용자 일괄 삭제', account_purge: '사용자 일괄 삭제@@ev', account_move: '계정 Tenancy 이동',
   account_moved_in: '다른 Tenancy에서 옮겨 옴', account_moved_out: '다른 Tenancy로 옮겨 감',
   department_create: '부서 생성', department_update: '부서 수정@@ev', department_delete: '부서 삭제@@ev', department_members: '부서 구성원 변경',
+  sso_connect: 'SSO 연결', sso_settings: 'SSO 설정 변경', sso_disconnect: 'SSO 끄기', sso_link: 'SSO 계정 연결', sso_unlink: 'SSO 계정 연결 끊기', device_code: '기기 연결 코드 발급',
   api_key_create: 'API 키 발급@@ev', api_key_revoke: 'API 키 폐기@@ev', relay_receive: '릴레이 수신 설정',
 };
 async function pAudit(c) {
@@ -1791,6 +1793,66 @@ async function pKeys(c, ph) {
   await load();
 }
 
+// ---------------------------------------------------------------- SSO
+const SIGNUP = [['closed', '닫힘 — 본인이 연결한 계정만'], ['approval', '승인제 — 계정을 만들고 관리자가 승인 (기본)'], ['open', '열림 — SSO에서 접근을 허용한 사람은 바로 사용']];
+
+async function pSso(c, ph) {
+  ph.append(h('span', { class: 'sub' }, t('사용자가 SSO(OpenID Connect) 계정으로 포털에 로그인하고, 비밀번호 대신 일회용 코드로 앱을 연결합니다')));
+  const host = h('div', { class: 'stack' });
+  c.append(host);
+  const load = async () => draw(await api('GET', '/api/sso'));
+  async function save(body) {
+    try { draw(await api('PUT', '/api/sso', body)); toast(t('저장했습니다')); } catch (e) { fail(e); }
+  }
+  async function connect(issuer) {
+    const r = await api('POST', '/api/sso/connect', { issuer });
+    location.assign(r.url);
+  }
+  async function connectDialog(s) {
+    const issuer = h('input', { type: 'text', value: s.issuer || '', placeholder: 'https://auth.example.com' });
+    await modal(t('SSO 연결'), [
+      field(t('SSO 서버 주소'), issuer),
+      h('div', { class: 'help' }, t('SSO 서버로 이동해 승인하면 비밀값을 자동으로 받아 옵니다. "SSO 연결"을 지원하지 않는 서버는 "직접 입력"을 쓰세요.')),
+    ], { ok: t('연결@@btn'), onOk: () => connect(issuer.value) });
+  }
+  async function manualDialog(s) {
+    const issuer = h('input', { type: 'text', value: s.issuer || '', placeholder: 'https://auth.example.com' });
+    const id = h('input', { type: 'text', value: s.client_id || '', autocomplete: 'off' });
+    const secret = h('input', { type: 'password', autocomplete: 'new-password', placeholder: s.connected ? t('비우면 그대로') : '' });
+    await modal(t('직접 입력'), [
+      h('div', { class: 'help' }, t('SSO 서버에 이 리디렉션 URI로 앱을 등록한 뒤, 받은 값을 입력하세요.')),
+      h('div', { class: 'mono' }, s.callback || ''),
+      field(t('SSO 서버 주소'), issuer), field(t('클라이언트 ID'), id), field(t('클라이언트 비밀값'), secret),
+    ], { ok: t('저장'), wide: true, onOk: async () => { draw(await api('PUT', '/api/sso', { issuer: issuer.value, client_id: id.value, client_secret: secret.value })); toast(t('저장했습니다')); } });
+  }
+  async function off() {
+    if (!(await confirmBox(t('SSO 끄기'), [t('SSO로 만든 계정은 비밀번호가 없어 포털에 로그인할 수 없게 됩니다. 이미 연결된 기기는 계속 동작합니다.'), t('같은 서버를 다시 연결하면 사람과 계정의 연결은 그대로 돌아옵니다.')], t('SSO 끄기'), true))) return;
+    try { draw(await api('DELETE', '/api/sso')); } catch (e) { fail(e); }
+  }
+  function draw(s) {
+    const signup = h('select', { onchange: () => save({ signup: signup.value }) }, SIGNUP.map(([k, x]) => h('option', { value: k, selected: k === s.signup }, t(x))));
+    host.replaceChildren(...[
+      s.problem && h('div', { class: 'warnbox' }, s.problem),
+      !s.password_auth && h('div', { class: 'warnbox' }, t('로그온 방식이 "사용자 이름 + 비밀번호"일 때만 SSO가 동작합니다. 정책에서 바꿀 수 있습니다.')),
+      s.stale && h('div', { class: 'warnbox' }, t('서버의 사용자 접속 주소가 바뀌었습니다. 다시 연결해야 로그인할 수 있습니다.')),
+      sect('SSO', { sub: s.connected ? t('연결됨') : t('연결 안 됨') },
+        h('div', { class: 'tb' },
+          h('button', { class: 'btn pri', disabled: !!s.problem, onclick: () => connectDialog(s) }, s.connected ? t('다시 연결') : t('SSO 연결')),
+          h('button', { class: 'btn', disabled: !!s.problem, onclick: () => manualDialog(s) }, t('직접 입력')),
+          s.connected && h('button', { class: 'btn dan', onclick: off }, t('SSO 끄기'))),
+        props([
+          [t('SSO 서버'), s.issuer || '—'],
+          [t('클라이언트 ID'), h('span', { class: 'mono' }, s.client_id || '—')],
+          [t('리디렉션 URI'), h('span', { class: 'mono' }, s.callback || '—')],
+          [t('연결된 계정'), num(s.linked)],
+          s.connected && [t('처음 로그인한 사람'), signup],
+        ].filter(Boolean))),
+      h('div', { class: 'help' }, t('SSO에서 정지한 사람은 포털에 다시 로그인할 수 없지만, 이미 연결된 기기는 계속 동작합니다. 막으려면 여기 "계정"에서도 정지하세요.')),
+    ].filter(Boolean));
+  }
+  await load();
+}
+
 /// Shows a new API key once.
 function showToken(token) {
   const tk = h('input', { type: 'text', readonly: true, value: token, class: 'mono wide', onfocus: (e) => e.target.select() });
@@ -1804,6 +1866,21 @@ function showToken(token) {
 // ---------------------------------------------------------------- English dictionary
 // Korean source string → English. Keep keys exactly as written in the code.
 const EN = {
+  // SSO
+  '사용자가 SSO(OpenID Connect) 계정으로 포털에 로그인하고, 비밀번호 대신 일회용 코드로 앱을 연결합니다': "People sign in to the portal with an SSO (OpenID Connect) account and connect apps with a one-time code instead of a password",
+  '닫힘 — 본인이 연결한 계정만': "Closed — only accounts linked by their owners", '승인제 — 계정을 만들고 관리자가 승인 (기본)': "Approval — creates an account for an administrator to approve (default)",
+  '열림 — SSO에서 접근을 허용한 사람은 바로 사용': "Open — everyone the SSO server lets in may start right away",
+  'SSO 연결': "Connect SSO", 'SSO 서버 주소': "SSO server address", '연결@@btn': "Connect", '직접 입력': "Enter manually", '비우면 그대로': "Blank keeps the present one",
+  'SSO 서버로 이동해 승인하면 비밀값을 자동으로 받아 옵니다. "SSO 연결"을 지원하지 않는 서버는 "직접 입력"을 쓰세요.': "Approve at the SSO server and the secret is fetched automatically. For servers without this, use \"Enter manually\".",
+  'SSO 서버에 이 리디렉션 URI로 앱을 등록한 뒤, 받은 값을 입력하세요.': "Register an app with this redirect URI at the SSO server, then enter what it gives you.",
+  '클라이언트 ID': "Client ID", '클라이언트 비밀값': "Client secret", '리디렉션 URI': "Redirect URI", 'SSO 서버': "SSO server", '연결된 계정': "Linked accounts", '처음 로그인한 사람': "First-time sign-ins",
+  'SSO 끄기': "Turn SSO off", 'SSO로 만든 계정은 비밀번호가 없어 포털에 로그인할 수 없게 됩니다. 이미 연결된 기기는 계속 동작합니다.': "Accounts made through SSO have no password and can no longer sign in to the portal. Connected devices keep working.",
+  '같은 서버를 다시 연결하면 사람과 계정의 연결은 그대로 돌아옵니다.': "Connecting the same server again brings the links between people and accounts back.",
+  '로그온 방식이 "사용자 이름 + 비밀번호"일 때만 SSO가 동작합니다. 정책에서 바꿀 수 있습니다.': "SSO works only with the \"Username + password\" logon method. Change it under Policy.",
+  '서버의 사용자 접속 주소가 바뀌었습니다. 다시 연결해야 로그인할 수 있습니다.': "The server's public address changed. Connect again so people can sign in.",
+  'SSO 설정 변경': "SSO settings changed", 'SSO 계정 연결': "SSO account linked", 'SSO 계정 연결 끊기': "SSO account unlinked", '기기 연결 코드 발급': "Device code issued",
+  '연결됨': "Connected", '연결 안 됨': "Not connected", '다시 연결': "Connect again",
+  'SSO에서 정지한 사람은 포털에 다시 로그인할 수 없지만, 이미 연결된 기기는 계속 동작합니다. 막으려면 여기 "계정"에서도 정지하세요.': "People suspended at the SSO server cannot sign in to the portal again, but their connected devices keep working. Disable them under Accounts here as well.",
   // shell, common
   '릴레이 관리자': "Relay Manager", '서버: {name}': "Server: {name}", '서버 전체로 돌아가기': "Back to the whole server",
   '작업할 곳': "Where to work", '작업 위치': "Scope", '서버 전체 (총괄)': "Entire server (server admin)", '메뉴': "Menu",

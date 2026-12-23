@@ -14,7 +14,7 @@ use crate::relay::{hash_password, verify_password};
 use crate::settings::{Limits, ServerSettings, TenantSettings, MAX_DEVICES_CAP};
 use crate::store::{self, now_ms};
 use crate::tenant::{Tenant, UNMIGRATED};
-use crate::{janitor, AdminSession, Server};
+use crate::{janitor, sso, AdminSession, Server};
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, Method, StatusCode};
@@ -36,13 +36,19 @@ const COOKIE: &str = "relay_admin";
 
 pub struct ApiErr(StatusCode, String);
 
+impl ApiErr {
+    pub(crate) fn message(&self) -> &str {
+        &self.1
+    }
+}
+
 impl IntoResponse for ApiErr {
     fn into_response(self) -> Response {
         (self.0, Json(json!({ "error": self.1 }))).into_response()
     }
 }
 
-fn bad(msg: impl Into<String>) -> ApiErr {
+pub(crate) fn bad(msg: impl Into<String>) -> ApiErr {
     ApiErr(StatusCode::BAD_REQUEST, msg.into())
 }
 
@@ -63,14 +69,14 @@ pub struct Admin {
 
 impl Admin {
     /// "admin:<name>" for tenancy admins, "admin:server/<name>" for server admins.
-    fn actor(&self) -> String {
+    pub(crate) fn actor(&self) -> String {
         match self.tenancy {
             Some(_) => format!("admin:{}", self.username),
             None => format!("admin:server/{}", self.username),
         }
     }
 
-    fn is_server(&self) -> bool {
+    pub(crate) fn is_server(&self) -> bool {
         self.tenancy.is_none()
     }
 }
@@ -233,6 +239,8 @@ pub async fn serve(server: Arc<Server>, l: TcpListener) {
         .route("/api/departments", get(departments).post(create_department))
         .route("/api/departments/{id}", patch(patch_department).delete(delete_department))
         .route("/api/departments/{id}/members", post(department_members))
+        .route("/api/sso", get(sso::get).put(sso::put).delete(sso::remove))
+        .route("/api/sso/connect", post(sso::connect))
         .route("/api/keys", get(api_keys).post(create_api_key))
         .route("/api/keys/{id}", delete(revoke_api_key))
         .route(

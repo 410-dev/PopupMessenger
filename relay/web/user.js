@@ -152,23 +152,59 @@ const ACTIONS = {
   user_device_kick: '기기 연결 끊기', user_device_delete: '기기 등록 해제',
   api_key_create: 'API 키 발급', api_key_revoke: 'API 키 폐기@@ev', relay_receive: '릴레이 수신 설정',
   account_moved_in: '다른 Tenancy에서 옮겨 옴',
+  sso_link: 'SSO 계정 연결', sso_unlink: 'SSO 연결 끊기', device_code: '기기 연결 코드 발급',
 };
 const TEN_KEY = 'relay-portal-tenancy';
 const ENC = { plain: '평문', tls: '서버 통신 암호화 (TLS)', e2ee: '종단간 암호화' };
 
 let S = null; // session info
 
+// Answers of the SSO flow (sso.rs), shown once.
+const SSO_RESULTS = {
+  linked: 'SSO 계정을 연결했습니다',
+  connected: 'SSO 서버에 연결했습니다. 관리 화면으로 돌아가 새로 고침하세요.',
+  off: '이 Tenancy는 SSO 로그인을 쓰지 않습니다. Tenancy ID를 확인하세요.',
+  insecure: '암호화되지 않은 연결로는 로그인할 수 없습니다. https:// 주소로 접속하세요',
+  address: '이 주소로는 SSO 로그인을 할 수 없습니다. 관리자에게 알리세요.',
+  unreachable: '릴레이 서버가 SSO 서버에 연결하지 못했습니다.',
+  server: 'SSO 서버의 응답이 올바르지 않습니다. 관리자에게 알리세요.',
+  state: '로그인 요청이 만료되었거나 이 브라우저에서 시작한 것이 아닙니다. 다시 시도하세요.',
+  denied: 'SSO에서 취소했거나 거부되었습니다.',
+  unknown: '이 SSO 계정에 연결된 릴레이 계정이 없습니다. 비밀번호로 로그인해 연결하거나 관리자에게 문의하세요.',
+  pending: '가입 신청이 접수되었습니다. 관리자 승인을 기다리는 중입니다',
+  disabled: '관리자가 정지한 계정입니다',
+  taken: '이 SSO 계정은 이미 다른 릴레이 계정에 연결되어 있습니다.',
+  full: '이 Tenancy의 사용자 수 한도에 도달했습니다. 관리자에게 알리세요.',
+};
+let ssoResult = new URLSearchParams(location.search).get('sso');
+if (ssoResult) history.replaceState(null, '', '/');
+const ssoText = () => {
+  const r = ssoResult && (Object.prototype.hasOwnProperty.call(SSO_RESULTS, ssoResult) ? ssoResult : 'server');
+  ssoResult = null;
+  return r && { ok: r === 'linked' || r === 'connected', text: t(SSO_RESULTS[r]) };
+};
+
 // ---------------------------------------------------------------- sign-in
 async function start() {
   S = await fetch('/api/me/session', { credentials: 'same-origin' }).then((r) => r.json());
   document.title = t('{server} · 내 계정', { server: S.server_name });
-  if (S.user) return home();
+  const result = ssoText();
+  if (S.user) {
+    if (result) toast(result.text, !result.ok);
+    return home();
+  }
   const saved = store.get(TEN_KEY) || '';
   const tenancy = h('input', { type: 'text', autocomplete: 'organization', value: saved, placeholder: t('예: example') });
   const user = h('input', { type: 'text', autocomplete: 'username' });
   const pass = h('input', { type: 'password', autocomplete: 'current-password' });
   const err = h('div', { class: 'err' });
   const btn = h('button', { class: 'btn pri' }, t('로그인'));
+  const sso = S.sso && h('button', { class: 'btn', type: 'button', onclick: () => {
+    const tn = tenancy.value.trim().toLowerCase();
+    store.set(TEN_KEY, tn);
+    location.assign(`/sso/login?tenancy=${encodeURIComponent(tn)}`);
+  } }, t('SSO로 로그인'));
+  if (result) (result.ok ? toast(result.text) : err.append(result.text));
   async function go(e) {
     e.preventDefault();
     err.textContent = '';
@@ -191,8 +227,9 @@ async function start() {
           field('Tenancy ID', tenancy),
           field(t('사용자 이름'), user), field(t('비밀번호'), pass)),
         err,
-        h('div', { class: 'help' }, t('PopupMessenger 앱에서 릴레이 서버를 연결할 때 쓴 Tenancy ID, 사용자 이름, 비밀번호로 로그인합니다. 앱에 Tenancy ID 입력란이 없었다면 비워 두세요.'))),
-      h('div', { class: 'dlg-ft' }, btn)))));
+        h('div', { class: 'help' }, t('PopupMessenger 앱에서 릴레이 서버를 연결할 때 쓴 Tenancy ID, 사용자 이름, 비밀번호로 로그인합니다. 앱에 Tenancy ID 입력란이 없었다면 비워 두세요.')),
+        sso && h('div', { class: 'help' }, t('SSO로 로그인할 때는 Tenancy ID만 입력합니다.'))),
+      h('div', { class: 'dlg-ft' }, btn, sso)))));
   (saved ? user : tenancy).focus();
 }
 
@@ -217,7 +254,7 @@ async function draw(body) {
     try { await api('PATCH', '/api/me', { name: name.value }); toast(t('이름을 바꿨습니다')); } catch (e) { fail(e); }
   };
   const online = d.devices.filter((x) => x.online).length;
-  body.replaceChildren(
+  body.replaceChildren(...[
     sect(t('계정'), { sub: a.username || '' }, props([
       [t('사용자 이름'), h('b', {}, a.username || '—')],
       [t('표시 이름'), h('div', { class: 'inl' }, name, h('button', { class: 'btn sm', onclick: saveName }, t('저장')))],
@@ -233,10 +270,12 @@ async function draw(body) {
         h: p.retention_hours.text,
       })],
     ])),
-    devicesPanel(d.devices, () => draw(body)),
+    devicesPanel(d.devices, () => draw(body), a.has_password),
+    d.password_auth && (d.sso.enabled || d.sso.login_id) && codePanel(),
+    (d.sso.enabled || d.sso.login_id) && ssoPanel(d.sso, a.has_password, () => draw(body)),
     await keysPanel(() => draw(body)),
-    passwordPanel(p.min_password_len),
-    activityPanel());
+    a.has_password && passwordPanel(p.min_password_len),
+    activityPanel()].filter(Boolean));
 }
 
 // API keys: bearer tokens for scripts, acting as this account.
@@ -285,12 +324,50 @@ async function keysPanel(redraw) {
     shown, list);
 }
 
-function devicesPanel(devs, redraw) {
+// Adds an app without a password: the app takes this code in its password field.
+function codePanel() {
+  const box = h('div', { class: 'tokenbox' });
+  async function create() {
+    try {
+      const c = await api('POST', '/api/me/device-code');
+      const code = h('input', { type: 'text', readonly: true, value: c.code, class: 'mono', onfocus: (e) => e.target.select() });
+      box.replaceChildren(
+        h('div', { class: 'secnote' }, t('앱의 설정 > 릴레이 서버 연결에 아래 값을 입력하세요. 코드는 한 번만 쓸 수 있고 {time}까지 유효합니다.', { time: ts(c.expires) })),
+        props([
+          c.server && [t('서버 주소'), h('span', { class: 'mono' }, c.server)],
+          ['Tenancy ID', c.tenancy ? h('span', { class: 'mono' }, c.tenancy) : t('(비워 둠)')],
+          [t('사용자 이름'), h('span', { class: 'mono' }, c.username)],
+          [t('비밀번호'), h('div', { class: 'inl' }, code, h('button', { class: 'btn sm', onclick: () => navigator.clipboard.writeText(c.code).then(() => toast(t('복사했습니다'))) }, t('복사')))],
+        ]));
+    } catch (e) { fail(e); }
+  }
+  return sect(t('새 기기 연결'), {},
+    h('div', { class: 'secnote' }, t('PC나 휴대전화의 PopupMessenger를 이 계정에 연결합니다. 비밀번호 대신 일회용 코드를 씁니다.')),
+    h('div', { class: 'tb' }, h('button', { class: 'btn pri', onclick: create }, t('기기 연결 코드 만들기'))), box);
+}
+
+function ssoPanel(s, hasPassword, redraw) {
+  async function link() {
+    try { location.assign((await api('POST', '/api/me/sso')).url); } catch (e) { fail(e); }
+  }
+  async function unlink() {
+    if (!(await confirmBox(t('SSO 연결 끊기'), [t('{id} 계정으로 더는 로그인할 수 없습니다.', { id: s.login_id })], t('연결 끊기'), true))) return;
+    try { await api('DELETE', '/api/me/sso'); redraw(); } catch (e) { fail(e); }
+  }
+  return sect(t('SSO 로그인'), { sub: s.login_id || t('연결 안 됨') },
+    h('div', { class: 'secnote' }, s.login_id ? t('{id} 계정으로 로그인할 수 있습니다.', { id: s.login_id }) : t('SSO 계정을 연결하면 비밀번호 없이 로그인할 수 있습니다.')),
+    h('div', { class: 'tb' },
+      s.enabled && h('button', { class: 'btn', onclick: link }, s.login_id ? t('다른 SSO 계정으로 바꾸기') : t('SSO 계정 연결')),
+      s.login_id && hasPassword && h('button', { class: 'btn dan', onclick: unlink }, t('SSO 연결 끊기'))));
+}
+
+function devicesPanel(devs, redraw, hasPassword) {
   async function act(dv, what) {
     const nm = dv.name || dv.id;
     const lines = what === 'kick'
       ? [t('{name} 기기의 연결을 끊을까요?', { name: nm }), t('기기는 곧 다시 연결합니다. 막으려면 등록을 해제하세요.')]
-      : [t('{name} 기기의 등록을 해제할까요?', { name: nm }), t('이 기기는 다시 비밀번호로 로그인해야 하며, 이 기기가 아직 받지 못한 쪽지는 삭제됩니다. 기기를 잃어버렸을 때 쓰세요.')];
+      : [t('{name} 기기의 등록을 해제할까요?', { name: nm }), hasPassword ? t('이 기기는 다시 비밀번호로 로그인해야 하며, 이 기기가 아직 받지 못한 쪽지는 삭제됩니다. 기기를 잃어버렸을 때 쓰세요.')
+        : t('다시 쓰려면 새 연결 코드가 필요하며, 이 기기가 아직 받지 못한 쪽지는 삭제됩니다. 기기를 잃어버렸을 때 쓰세요.')];
     if (!(await confirmBox(what === 'kick' ? t('연결 끊기') : t('등록 해제'), lines, what === 'kick' ? t('연결 끊기') : t('등록 해제'), true))) return;
     try {
       await api(what === 'kick' ? 'POST' : 'DELETE', `/api/me/devices/${encodeURIComponent(dv.id)}${what === 'kick' ? '/kick' : ''}`);
@@ -376,6 +453,29 @@ const EN = {
   '암호화되지 않은 연결입니다. 평문을 허용하지 않는 Tenancy에는 로그인할 수 없습니다. 가능하면 https:// 주소로 다시 접속하세요.': "This connection is not encrypted. You cannot sign in to tenancies that do not allow plaintext. If possible, reconnect with an https:// address.",
   '사용자 이름': "Username", '비밀번호': "Password",
   'PopupMessenger 앱에서 릴레이 서버를 연결할 때 쓴 Tenancy ID, 사용자 이름, 비밀번호로 로그인합니다. 앱에 Tenancy ID 입력란이 없었다면 비워 두세요.': "Sign in with the Tenancy ID, username and password you used to connect the PopupMessenger app to the relay. If the app had no Tenancy ID field, leave it blank.",
+  'SSO로 로그인': "Sign in with SSO", 'SSO로 로그인할 때는 Tenancy ID만 입력합니다.': "For SSO, enter only the Tenancy ID.",
+  'SSO 계정을 연결했습니다': "SSO account linked",
+  'SSO 서버에 연결했습니다. 관리 화면으로 돌아가 새로 고침하세요.': "Connected to the SSO server. Go back to the admin console and refresh.",
+  '이 Tenancy는 SSO 로그인을 쓰지 않습니다. Tenancy ID를 확인하세요.': "This tenancy does not use SSO. Check the Tenancy ID.",
+  '암호화되지 않은 연결로는 로그인할 수 없습니다. https:// 주소로 접속하세요': "You cannot sign in over an unencrypted connection. Use the https:// address",
+  '이 주소로는 SSO 로그인을 할 수 없습니다. 관리자에게 알리세요.': "SSO sign-in does not work at this address. Tell your administrator.",
+  '릴레이 서버가 SSO 서버에 연결하지 못했습니다.': "The relay could not reach the SSO server.",
+  'SSO 서버의 응답이 올바르지 않습니다. 관리자에게 알리세요.': "The SSO server's answer was not valid. Tell your administrator.",
+  '로그인 요청이 만료되었거나 이 브라우저에서 시작한 것이 아닙니다. 다시 시도하세요.': "The sign-in expired or was not started in this browser. Try again.",
+  'SSO에서 취소했거나 거부되었습니다.': "Cancelled or refused at the SSO server.",
+  '이 SSO 계정에 연결된 릴레이 계정이 없습니다. 비밀번호로 로그인해 연결하거나 관리자에게 문의하세요.': "No relay account is linked to this SSO account. Sign in with your password to link it, or ask your administrator.",
+  '가입 신청이 접수되었습니다. 관리자 승인을 기다리는 중입니다': "Your request was received. Waiting for an administrator's approval", '관리자가 정지한 계정입니다': "An administrator disabled this account",
+  '이 SSO 계정은 이미 다른 릴레이 계정에 연결되어 있습니다.': "This SSO account is already linked to another relay account.",
+  '이 Tenancy의 사용자 수 한도에 도달했습니다. 관리자에게 알리세요.': "This tenancy has reached its user limit. Tell your administrator.",
+  // device codes, SSO account
+  '새 기기 연결': "Connect a new device", '기기 연결 코드 만들기': "Create a device code", '서버 주소': "Server address", '(비워 둠)': "(leave blank)",
+  'PC나 휴대전화의 PopupMessenger를 이 계정에 연결합니다. 비밀번호 대신 일회용 코드를 씁니다.': "Connect PopupMessenger on a computer or phone to this account, with a one-time code instead of a password.",
+  '앱의 설정 > 릴레이 서버 연결에 아래 값을 입력하세요. 코드는 한 번만 쓸 수 있고 {time}까지 유효합니다.': "Enter these values in the app under Settings > Connect relay server. The code works once, until {time}.",
+  'SSO 로그인': "SSO sign-in", '연결 안 됨': "Not linked", '{id} 계정으로 로그인할 수 있습니다.': "You can sign in as {id}.",
+  'SSO 계정을 연결하면 비밀번호 없이 로그인할 수 있습니다.': "Link an SSO account to sign in without a password.",
+  '다른 SSO 계정으로 바꾸기': "Change to another SSO account", 'SSO 계정 연결': "Link SSO account", 'SSO 연결 끊기': "Unlink SSO",
+  '{id} 계정으로 더는 로그인할 수 없습니다.': "You can no longer sign in as {id}.", '기기 연결 코드 발급': "Device code issued",
+  '다시 쓰려면 새 연결 코드가 필요하며, 이 기기가 아직 받지 못한 쪽지는 삭제됩니다. 기기를 잃어버렸을 때 쓰세요.': "The device needs a new code to come back, and messages it has not received yet are deleted. Use this when a device is lost.",
   // account
   'Tenancy: {name}': "Tenancy: {name}", '내 계정': "My account", '로그아웃': "Sign out", '이름을 바꿨습니다': "Name changed", '계정': "Account",
   '표시 이름': "Display name", '저장': "Save", '계정 ID': "Account ID", '마지막 접속': "Last seen", '기기': "Devices",

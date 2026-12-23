@@ -6,12 +6,12 @@
 //! carry `X-Relay-User: 1`.
 
 use crate::relay::{hash_password, verify_password, Io};
-use crate::settings::Encryption;
+use crate::settings::{Auth, Encryption};
 use crate::store::{self, now_ms};
 use crate::ws::{self, Forwarded, Rewind};
 use crate::api;
 use crate::tenant::Tenant;
-use crate::{janitor, Server};
+use crate::{janitor, sso, Server};
 use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, Method, StatusCode};
@@ -35,11 +35,13 @@ pub struct UserSession {
     pub account: String,
     pub username: String,
     pub expires: i64,
+    /// Opened through SSO: ends 12 hours after signing in, however much it is used.
+    pub sso: bool,
 }
 
 /// Per-connection facts (per-request ones come from proxy headers).
 #[derive(Clone)]
-pub(crate) struct ConnInfo {
+pub struct ConnInfo {
     tls: bool,
     ip: String,
 }
@@ -111,6 +113,11 @@ fn router(server: Arc<Server>, portal: bool) -> Router {
         .route("/api/me/devices/{id}", delete(delete_device))
         .route("/api/me/devices/{id}/kick", post(kick_device))
         .route("/api/me/activity", get(activity))
+        .route("/api/me/sso", post(sso::link).delete(sso::unlink))
+        .route("/api/me/device-code", post(sso::device_code))
+        .route("/sso/login", get(sso::login))
+        .route("/sso/connected", get(sso::connected))
+        .route("/sso/{tenancy}/callback", get(sso::answer))
         .route("/api/me/keys", get(keys).post(create_key))
         .route("/api/me/keys/{id}", delete(revoke_key))
         .with_state(server)
@@ -163,7 +170,7 @@ impl IntoResponse for ApiErr {
     }
 }
 
-fn bad(m: impl Into<String>) -> ApiErr {
+pub(crate) fn bad(m: impl Into<String>) -> ApiErr {
     ApiErr(StatusCode::BAD_REQUEST, m.into())
 }
 
@@ -176,7 +183,7 @@ fn header_val(h: &HeaderMap, k: &str) -> Option<String> {
 }
 
 /// Encrypted end to end between browser and this server (or a trusted TLS proxy)?
-fn secure(server: &Server, c: &ConnInfo, h: &HeaderMap) -> bool {
+pub(crate) fn secure(server: &Server, c: &ConnInfo, h: &HeaderMap) -> bool {
     let https = header_val(h, "x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"))
         || header_val(h, "cf-visitor").is_some_and(|v| v.contains("\"https\""));
     c.tls || (server.server_settings().proxy_tls && https)
@@ -194,20 +201,24 @@ pub(crate) fn client_ip(server: &Server, c: &ConnInfo, h: &HeaderMap) -> String 
 }
 
 fn cookie_token(h: &HeaderMap) -> Option<String> {
+    cookie(h, COOKIE)
+}
+
+pub(crate) fn cookie(h: &HeaderMap, name: &str) -> Option<String> {
     h.get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|kv| kv.trim().split_once('='))
-        .find(|(k, _)| *k == COOKIE)
+        .find(|(k, _)| *k == name)
         .map(|(_, v)| v.to_string())
 }
 
 /// The logged-in account holder.
 pub struct Me {
-    tn: Arc<Tenant>,
-    account: String,
-    username: String,
+    pub(crate) tn: Arc<Tenant>,
+    pub(crate) account: String,
+    pub(crate) username: String,
     token: String,
 }
 
@@ -223,7 +234,9 @@ impl FromRequestParts<Arc<Server>> for Me {
         let (tenancy, account, username) = {
             let mut sessions = server.user_sessions.lock().unwrap();
             let s = sessions.get_mut(&token).filter(|s| s.expires > now_ms()).ok_or_else(unauth)?;
-            s.expires = now_ms() + SESSION_HOURS * 3_600_000;
+            if !s.sso {
+                s.expires = now_ms() + SESSION_HOURS * 3_600_000;
+            }
             (s.tenancy.clone(), s.account.clone(), s.username.clone())
         };
         let tn = server.tenant(&tenancy).ok_or_else(unauth)?;
@@ -295,6 +308,7 @@ async fn session_info(State(server): S, Extension(c): Extension<ConnInfo>, h: He
         "version": crate::version(),
         "secure": secure(&server, &c, &h),
         "public_url": s.public_url,
+        "sso": server.tenants().iter().any(|t| sso::enabled(t)),
         "user": session.as_ref().map(|s| &s.0),
         "tenancy": tenancy.map(|t| json!({ "id": t.id, "name": t.name() })),
     }))
@@ -366,22 +380,28 @@ async fn login(
     }
     tn.login_ok(&key);
     store::audit_for(&tn.db(), &format!("user:{username}"), "user_login", &format!("web from {ip}"), &account);
+    let cookie = open_session(&server, &tn, &account, &username, sec, false);
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "user": username }))).into_response())
+}
+
+/// Starts a portal session and returns its cookie.
+pub(crate) fn open_session(server: &Server, tn: &Tenant, account: &str, username: &str, secure: bool, sso: bool) -> String {
     let token = store::token();
     server.user_sessions.lock().unwrap().insert(
         token.clone(),
         UserSession {
             tenancy: tn.id.clone(),
-            account,
-            username: username.clone(),
+            account: account.to_string(),
+            username: username.to_string(),
             expires: now_ms() + SESSION_HOURS * 3_600_000,
+            sso,
         },
     );
-    let cookie = format!(
+    format!(
         "{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
         SESSION_HOURS * 3600,
-        if sec { "; Secure" } else { "" }
-    );
-    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "user": username }))).into_response())
+        if secure { "; Secure" } else { "" }
+    )
 }
 
 async fn logout(State(server): S, me: Me) -> Response {
@@ -394,14 +414,15 @@ async fn logout(State(server): S, me: Me) -> Response {
 
 async fn me(me: Me) -> Res {
     let s = me.tn.settings();
+    let sso = sso::mine(&me.tn, &me.account);
     let online = me.tn.hub.online();
     let db = me.tn.db();
-    type Row = (Option<String>, String, String, Option<i64>, Option<i64>, i64, Option<i64>);
-    let (username, name, state, max_devices, quota_mb, created, last_seen): Row = db
+    type Row = (Option<String>, String, String, Option<i64>, Option<i64>, i64, Option<i64>, bool);
+    let (username, name, state, max_devices, quota_mb, created, last_seen, has_password): Row = db
         .query_row(
-            "SELECT username, name, state, max_devices, quota_mb, created, last_seen FROM accounts WHERE id = ?1",
+            "SELECT username, name, state, max_devices, quota_mb, created, last_seen, pass IS NOT NULL FROM accounts WHERE id = ?1",
             [&me.account],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
         )
         .map_err(db_err)?;
     let one = |sql: &str| -> i64 { db.query_row(sql, [&me.account], |r| r.get(0)).unwrap_or(0) };
@@ -434,9 +455,11 @@ async fn me(me: Me) -> Res {
             "id": me.account, "username": username, "name": name, "state": state, "created": created, "last_seen": last_seen,
             "max_devices": max_devices.map(|m| m as u32).unwrap_or(p.max_devices),
             "quota_mb": quota_mb.map(|q| q as u64).unwrap_or(s.account_quota_mb),
-            "stored_bytes": stored, "pending": pending,
+            "stored_bytes": stored, "pending": pending, "has_password": has_password,
         },
         "devices": devices,
+        "sso": sso,
+        "password_auth": p.auth == Auth::Password,
         "policy": {
             "encryption": p.encryption, "relay_max_files": p.relay_max_files, "relay_max_file_size": p.relay_max_file_size,
             "retention_hours": p.retention_hours, "min_password_len": s.min_password_len,

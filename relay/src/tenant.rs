@@ -36,6 +36,8 @@ pub struct Tenant {
     pub hub: Hub,
     /// Failed-login counters: key -> (failures, locked until ms).
     pub lockouts: Mutex<HashMap<String, (u32, i64)>>,
+    /// One-time codes that add a device without a password: account -> (hash, expiry ms).
+    pub device_codes: Mutex<HashMap<String, (String, i64)>>,
 }
 
 impl Tenant {
@@ -69,6 +71,7 @@ impl Tenant {
             server,
             hub: Hub::default(),
             lockouts: Mutex::new(HashMap::new()),
+            device_codes: Mutex::new(HashMap::new()),
         })
     }
 

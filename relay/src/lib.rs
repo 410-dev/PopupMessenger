@@ -14,6 +14,7 @@ pub mod migrate;
 pub mod portal;
 pub mod relay;
 pub mod settings;
+pub mod sso;
 pub mod store;
 pub mod tenant;
 pub mod tls;
@@ -112,6 +113,7 @@ pub struct Server {
     pub admin_sessions: Mutex<HashMap<String, AdminSession>>,
     /// User portal (relay port) sessions: token -> session.
     pub user_sessions: Mutex<HashMap<String, portal::UserSession>>,
+    pub sso: sso::Flows,
     pub relay_port: u16,
     /// Names of the TLS certificate made for this server.
     pub tls_names: Vec<String>,
@@ -475,6 +477,7 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
         lockouts: Mutex::new(HashMap::new()),
         admin_sessions: Mutex::new(HashMap::new()),
         user_sessions: Mutex::new(HashMap::new()),
+        sso: sso::Flows::default(),
         relay_port: relay_addr.port(),
         tls_names: cfg.tls_names.clone(),
     });

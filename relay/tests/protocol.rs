@@ -1399,3 +1399,98 @@ async fn api_keys_send_and_receive_for_scripts() {
     let v = send(&r, c, &[a1], "after revoke", &[]).await;
     assert_eq!(v["result"][0]["devices"], 1, "the key's device is gone: {v}");
 }
+
+// ---------------------------------------------------------------- SSO and device codes
+// Sign-ins against a real SSO server are tested apart from this (docs/sso.md).
+
+#[tokio::test]
+async fn device_codes_add_a_device_once() {
+    let r = server(|s| {
+        s.policy.auth = Auth::Password;
+        s.policy.registration = Registration::Open;
+        s.policy.encryption = Encryption::Plain;
+    })
+    .await;
+    for (dev, user) in [("ca1", "cara"), ("cb1", "carl")] {
+        let mut c = Client::plain(&r).await;
+        c.hello().await;
+        let mut reg = login(dev, Some((user, "device-code-1")));
+        reg["t"] = json!("register");
+        assert_eq!(c.req(reg).await["t"], "login");
+    }
+    let csrf = ("X-Relay-User", "1");
+    let cred = json!({ "username": "cara", "password": "device-code-1" });
+    let (_, cookies, _) = http_at(r.relay_addr, "POST", "/api/me/login", None, Some(cred), &[csrf]).await;
+    let make = || async { http_at(r.relay_addr, "POST", "/api/me/device-code", Some(&cookies[0]), None, &[csrf]).await };
+    let (st, _, _) = http_at(r.relay_addr, "POST", "/api/me/device-code", None, None, &[csrf]).await;
+    assert_eq!(st, 401);
+    let (st, _, _) = http_at(r.relay_addr, "POST", "/api/me/device-code", Some(&cookies[0]), None, &[]).await;
+    assert_eq!(st, 403);
+
+    let old = make().await.2["code"].as_str().unwrap().to_string();
+    let (st, _, v) = make().await;
+    assert_eq!((st, v["username"].clone(), v["tenancy"].clone()), (200, json!("cara"), json!("")));
+    let code = v["code"].as_str().unwrap().to_string();
+    let try_on = |dev: &'static str, user: &'static str, pass: String| {
+        let r = &r;
+        async move {
+            let mut c = Client::plain(r).await;
+            c.hello().await;
+            c.req(login(dev, Some((user, &pass)))).await
+        }
+    };
+    assert_eq!(try_on("ca2", "cara", old).await["code"], "auth_failed", "only the newest code counts");
+    assert_eq!(try_on("ca2", "carl", code.clone()).await["code"], "auth_failed", "someone else's account");
+    // It is not a password for the web.
+    let web = json!({ "username": "cara", "password": code });
+    let (st, _, _) = http_at(r.relay_addr, "POST", "/api/me/login", None, Some(web), &[csrf]).await;
+    assert_eq!(st, 401);
+    // Typed without dashes, in capitals.
+    assert_eq!(try_on("ca2", "cara", code.replace('-', " ").to_uppercase()).await["username"], "cara");
+    assert_eq!(try_on("ca3", "cara", code).await["code"], "auth_failed", "used up");
+    // The device logs on by itself from now on.
+    let mut c = Client::plain(&r).await;
+    c.hello().await;
+    assert_eq!(c.req(login("ca2", None)).await["username"], "cara");
+    // An expired code.
+    let code = make().await.2["code"].as_str().unwrap().to_string();
+    r.server.unmigrated().device_codes.lock().unwrap().values_mut().for_each(|v| v.1 = store::now_ms() - 1);
+    assert_eq!(try_on("ca3", "cara", code).await["code"], "auth_failed");
+}
+
+#[tokio::test]
+async fn sso_setup_rules() {
+    let r = server(|s| s.policy.encryption = Encryption::Plain).await;
+    let root = admin_cookie(&r).await;
+    open_tenancy(&r, &root, "acme").await;
+    let boss = json!({ "tenancy": "acme", "username": "boss", "password": "boss-password" });
+    let (_, boss, _) = http(&r, "POST", "/api/login", None, Some(boss), true).await;
+    let connect = |cookie: String, issuer: &'static str| {
+        let r = &r;
+        async move { http(r, "POST", "/api/sso/connect?tenancy=acme", Some(&cookie), Some(json!({ "issuer": issuer })), true).await }
+    };
+    let (st, _, v) = http(&r, "GET", "/api/sso?tenancy=acme", Some(&boss[0]), None, false).await;
+    assert_eq!((st, v["connected"].clone()), (200, json!(false)));
+    assert!(v["problem"].is_string(), "needs a public https address: {v}");
+    assert_eq!(connect(boss[0].clone(), "https://127.0.0.1:1").await.0, 400);
+
+    let mut s = r.server.settings();
+    s.public_url = "https://relay.test/".into();
+    r.server.set_settings(s);
+    let (_, _, v) = http(&r, "GET", "/api/sso?tenancy=acme", Some(&boss[0]), None, false).await;
+    assert_eq!(v["callback"], "https://relay.test/sso/acme/callback");
+    // Tenancy admins cannot aim the server at plain http addresses inside its network.
+    let (st, _, v) = connect(boss[0].clone(), "http://127.0.0.1:1").await;
+    assert!(st == 400 && v["error"].as_str().unwrap().contains("https://"), "{v}");
+    let (st, _, _) = http(&r, "GET", "/api/sso?tenancy=acme", None, None, false).await;
+    assert_eq!(st, 401);
+    let (st, _, _) = http(&r, "PUT", "/api/sso?tenancy=acme", Some(&boss[0]), Some(json!({ "signup": "open" })), true).await;
+    assert_eq!(st, 400, "nothing to change yet");
+
+    // Answers nobody asked for lead back to the page, with nothing opened.
+    for path in ["/sso/login?tenancy=acme", "/sso/login?tenancy=nope", "/sso/acme/callback?code=x&state=y", "/sso/connected?code=x&state=y&iss=z"] {
+        let (st, cookies, _) = http_at(r.relay_addr, "GET", path, None, None, &[]).await;
+        assert_eq!(st, 303, "{path}");
+        assert!(!cookies.iter().any(|c| c.starts_with("relay_user=")), "{path}");
+    }
+}
