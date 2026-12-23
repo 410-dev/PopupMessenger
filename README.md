@@ -27,7 +27,7 @@ npm run build    # 설치 파일 (Windows: MSI/NSIS, macOS: .app/.dmg)
 
 필요: Rust (stable), Node.js. Windows는 WebView2, macOS는 Xcode Command Line Tools. 지원 OS: Windows 10/11, macOS 15 Sequoia ~ macOS 27.
 
-Windows와 Linux 설치 파일은 GitHub Actions([build.yml](.github/workflows/build.yml))가 만듭니다. 실행 기록의 Artifacts에서 받습니다.
+Windows, Linux, macOS 설치 파일은 GitHub Actions([build.yml](.github/workflows/build.yml))가 만듭니다. 실행 기록의 Artifacts에서 받습니다.
 
 화면 배치 검사: `node tests/ui/desktop.mjs`, `node tests/ui/mobile.mjs`. 가짜 데이터로 모든 화면을 여러 크기와 밝기로 그려 넘침·겹침·잘림·글자 대비를 검사하고 그림으로 저장합니다. Playwright가 필요합니다.
 

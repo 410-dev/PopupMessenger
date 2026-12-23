@@ -1,5 +1,5 @@
-# Desktop installers for Windows and Linux. macOS and Android are built on a Mac
-# (src-tauri/build-macos.sh, mobile/build-android-mac.sh).
+# Desktop installers for Windows, Linux and macOS. Android is built on a Mac
+# (mobile/build-android-mac.sh).
 name: build
 on:
   workflow_dispatch:
@@ -64,6 +64,30 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
             smoke-linux.png
           if-no-files-found: error
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci
+      - run: src-tauri/build-macos.sh --universal
+      - name: Start it and look at the screen
+        env: { POPUPMESSENGER_PROFILE: smoke }
+        run: |
+          src-tauri/target/universal-apple-darwin/release/bundle/macos/PopupMessenger.app/Contents/MacOS/popup-messenger &
+          sleep 20
+          screencapture -x smoke-macos.png
+          pgrep -x popup-messenger
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            smoke-macos.png
+          if-no-files-found: error
   relay:
     runs-on: ubuntu-latest
     steps:
@@ -79,9 +103,12 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
-      - run: npm i --no-save playwright@1.55.0 && npx playwright install --with-deps chromium
+      # With the Chrome that comes with the runner.
+      - run: npm i --no-save playwright-core@1.55.0
       - run: node tests/ui/desktop.mjs ui-shots/desktop
+        env: { PLAYWRIGHT: playwright-core, CHROMIUM: /usr/bin/google-chrome }
       - run: node tests/ui/mobile.mjs ui-shots/mobile
+        env: { PLAYWRIGHT: playwright-core, CHROMIUM: /usr/bin/google-chrome }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: layout, path: ui-shots }

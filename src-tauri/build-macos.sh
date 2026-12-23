@@ -34,6 +34,10 @@ fi
 cd "$ROOT"
 [[ -d node_modules ]] || npm install
 
+# Over SSH nobody can allow the Finder scripting that arranges the .dmg window; with CI
+# set the bundler leaves that out.
+[[ -n "${SSH_CONNECTION:-}" ]] && export CI=true
+
 npx tauri build --bundles "$BUNDLES" ${EXTRA[@]+"${EXTRA[@]}"}
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$SCRIPT_DIR/target}"
