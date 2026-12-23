@@ -17,3 +17,6 @@ mobile/plugin/permissions/
 mobile/plugin/android/build/
 mobile/plugin/android/.gradle/
 *.DS_Store
+mobile/ui/shared/
+mobile/src-tauri/gen/android/app/google-services.json
+ui-shots/

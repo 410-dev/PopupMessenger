@@ -7,6 +7,26 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<!-- "PopupMessenger" on the share sheet of other apps, for any file. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>File</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+		</dict>
+	</array>
+	<!-- Push: true once signed with a developer account and the push entitlement. -->
+	<key>PMPushEnabled</key>
+	<false/>
 	<!-- The attachment picker offers the camera and the photo library. -->
 	<key>NSCameraUsageDescription</key>
 	<string>쪽지에 사진이나 동영상을 찍어 첨부합니다.</string>

@@ -56,6 +56,36 @@ impl<R: Runtime> Native<R> {
         return desktop_open(path).map(|_| String::new());
     }
 
+    /// Opens a web address in the browser.
+    pub fn open_url(&self, url: &str) -> Result<(), String> {
+        #[cfg(mobile)]
+        return self.call::<serde_json::Value>("openUrl", url).map(|_| ());
+        #[cfg(not(mobile))]
+        return desktop_open(url);
+    }
+
+    /// What the app was opened with: files (paths of copies made for it) and text shared
+    /// from another app, and the notification tapped. Each is told once. Blocks.
+    pub fn take_launch(&self) -> Result<serde_json::Value, String> {
+        #[cfg(mobile)]
+        return self.call("takeLaunch", "");
+        #[cfg(not(mobile))]
+        return Ok(serde_json::json!({}));
+    }
+
+    /// ("fcm" or "apns", token); an empty token when the app was built without push or
+    /// notifications are not allowed. Asks for permission the first time. Blocks.
+    pub fn push_token(&self) -> Result<(String, String), String> {
+        #[cfg(mobile)]
+        {
+            let v: serde_json::Value = self.call("pushToken", "")?;
+            let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            return Ok((s("platform"), s("token")));
+        }
+        #[cfg(not(mobile))]
+        return Ok(Default::default());
+    }
+
     /// Android: reports the system bar and keyboard sizes to the page again
     /// (`window.__pmInsets`). Elsewhere CSS `env(safe-area-inset-*)` works.
     pub fn insets(&self) {

@@ -32,6 +32,9 @@ export function audit({ touch }) {
     if (!seen(e) || !/(auto|scroll)/.test(getComputedStyle(e).overflowY)) continue;
     if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'hidden') out.push(`scrolls sideways: ${name(e)} ${e.scrollWidth} > ${e.clientWidth}`);
   }
+  for (const e of document.querySelectorAll('.cut')) {
+    if (seen(e) && inTop(e) && e.scrollWidth > e.clientWidth + 1 && e.clientWidth < 44) out.push(`cut to nothing: ${name(e)} ${e.clientWidth}px`);
+  }
   // Buttons on top of each other.
   const bs = [...document.querySelectorAll('button')].filter((b) => seen(b) && inTop(b)).map((b) => [b, b.getBoundingClientRect()]);
   bs.forEach(([a, x], i) => bs.slice(i + 1).forEach(([b, y]) => {

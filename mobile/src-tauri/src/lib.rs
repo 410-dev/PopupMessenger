@@ -3,6 +3,9 @@
 //! and talks to everyone through them, and it cannot be used until it has joined
 //! one (see relay.rs for when they are connected).
 
+#[path = "../../../src-tauri/src/chat.rs"]
+mod chat;
+mod chat_host;
 #[path = "../../../src-tauri/src/e2ee.rs"]
 mod e2ee;
 mod relay;
@@ -16,7 +19,8 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use store::*;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_pm_native::NativeExt;
@@ -24,6 +28,8 @@ use tauri_plugin_pm_native::NativeExt;
 pub struct App {
     pub store: Store,
     pub relay: relay::Relay,
+    /// The chat room on screen (connection, room): no notifications for it.
+    pub viewing: Mutex<(String, String)>,
 }
 
 type R<T> = Result<T, String>;
@@ -70,6 +76,34 @@ async fn join(app: AppHandle, url: String, tls: bool, fingerprint: String, tenan
     let r = relay::join(&app, &url, tls, &fingerprint, &tenancy, &mode, &user, &pass).await;
     relay::announce(&app); // the name may have changed for the other connections
     r
+}
+
+/// Starts signing in through the browser, which this opens (relay_io::app_login).
+#[tauri::command]
+async fn sso(app: AppHandle, url: String, tls: bool, fingerprint: String, tenancy: String) -> R<Value> {
+    let name = app.state::<App>().store.settings.lock().unwrap().name.clone();
+    let name = if name.is_empty() { relay::HOST.to_string() } else { format!("{name} ({})", relay::HOST) };
+    let r = relay_io::app_login(&url, tls, &fingerprint, &tenancy, &name, None).await?;
+    app.native().open_url(r["url"].as_str().unwrap_or(""))?;
+    Ok(r)
+}
+
+/// Waits a while for the browser: {user, pass} for `join`, or {pending}.
+#[tauri::command]
+async fn sso_wait(url: String, tls: bool, fingerprint: String, tenancy: String, poll: String) -> R<Value> {
+    relay_io::app_login(&url, tls, &fingerprint, &tenancy, "", Some(&poll)).await
+}
+
+/// Opens a link from a message in the browser. Message text is untrusted, so only plain
+/// http(s) URLs with a host and no embedded credentials pass.
+#[tauri::command]
+async fn open_url(app: AppHandle, url: String) -> R<()> {
+    let u = tauri::Url::parse(&url).map_err(|_| "올바른 주소가 아닙니다".to_string())?;
+    let safe = url.len() <= 2048 && matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty()) && u.username().is_empty() && u.password().is_none();
+    if !safe {
+        return Err("열 수 없는 주소입니다".into());
+    }
+    app.native().open_url(u.as_str())
 }
 
 /// Removes one relay connection.
@@ -195,7 +229,7 @@ fn reply_targets(app: AppHandle, st: State<App>, id: String, all: bool) -> R<Vec
 #[tauri::command]
 fn messages(st: State<App>) -> Value {
     let d = st.store.data.lock().unwrap();
-    json!({ "inbox": d.inbox, "sent": d.sent })
+    json!({ "inbox": d.inbox, "sent": d.sent, "groups": d.groups })
 }
 
 #[tauri::command]
@@ -240,7 +274,73 @@ fn delete_message(app: AppHandle, st: State<App>, kind: String, id: String) {
     let _ = app.emit("messages", ());
 }
 
+/// Creates (empty id) or replaces a group.
+#[tauri::command]
+fn save_group(app: AppHandle, st: State<App>, mut g: Group) -> R<()> {
+    g.name = g.name.trim().chars().take(80).collect();
+    if g.name.is_empty() {
+        return Err("그룹 이름을 입력하세요".into());
+    }
+    if g.members.is_empty() {
+        return Err("그룹에 넣을 사람을 고르세요".into());
+    }
+    {
+        let mut d = st.store.data.lock().unwrap();
+        match d.groups.iter_mut().find(|x| !g.id.is_empty() && x.id == g.id) {
+            Some(x) => *x = g,
+            None => {
+                g.id = new_id();
+                d.groups.push(g);
+            }
+        }
+    }
+    st.store.save_data();
+    let _ = app.emit("messages", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_group(app: AppHandle, st: State<App>, id: String) {
+    st.store.data.lock().unwrap().groups.retain(|g| g.id != id);
+    st.store.save_data();
+    let _ = app.emit("messages", ());
+}
+
+#[tauri::command]
+fn chat_viewing(st: State<App>, conn: String, room: String) {
+    *st.viewing.lock().unwrap() = (conn, room);
+}
+
 // ---------------------------------------------------------------- attachments
+
+/// What another app shared to this one, staged like picked files, and the notification
+/// that was tapped: {files: [{token, name, size}], text, open: {kind, tenancy, room}}.
+#[tauri::command]
+async fn take_launch(app: AppHandle) -> R<Value> {
+    let a = app.clone();
+    let mut v = tauri::async_runtime::spawn_blocking(move || a.native().take_launch()).await.map_err(|e| e.to_string())??;
+    let st = app.state::<App>();
+    // Copies the native side made for us, never someone's own files.
+    let files: Vec<Value> = v["files"].as_array().into_iter().flatten().filter_map(|p| stage_path(&st, Path::new(p.as_str()?))).collect();
+    v["files"] = json!(files);
+    Ok(v)
+}
+
+/// Moves a file that was copied in for us among the staged attachments.
+fn stage_path(st: &App, path: &Path) -> Option<Value> {
+    let token = new_id();
+    let dir = st.store.stage.join(&token);
+    std::fs::create_dir_all(&dir).ok()?;
+    let name = sanitize(&path.file_name()?.to_string_lossy());
+    let to = dir.join(&name);
+    if std::fs::rename(path, &to).is_err() {
+        std::fs::copy(path, &to).ok()?;
+        let _ = std::fs::remove_file(path);
+    }
+    let size = std::fs::metadata(&to).ok()?.len();
+    st.store.staged.lock().unwrap().insert(token.clone(), Staged { name: name.clone(), path: to, size });
+    Some(json!({ "token": token, "name": name, "size": size }))
+}
 
 /// Starts copying a picked file in from the webview (which only has it as a Blob).
 #[tauri::command]
@@ -294,18 +394,6 @@ async fn file_action(app: AppHandle, path: String, action: String) -> R<String> 
 }
 
 // ---------------------------------------------------------------- sending
-
-#[derive(Deserialize)]
-struct Dest {
-    /// The relay connection that sends to it (empty: the first).
-    #[serde(default)]
-    conn: String,
-    /// "<account>", "<account>/<device>" or an address.
-    to: String,
-    /// What the UI calls it (addresses have no contact entry).
-    #[serde(default)]
-    name: String,
-}
 
 #[derive(Deserialize)]
 struct Outgoing {
@@ -407,6 +495,7 @@ struct SettingsIn {
     max_files: u32,
     max_file_mb: u64,
     signature: String,
+    tap: String,
 }
 
 #[tauri::command]
@@ -425,6 +514,7 @@ fn set_settings(app: AppHandle, st: State<App>, s: SettingsIn) -> R<Value> {
         cur.popup = s.popup;
         cur.max_files = s.max_files.min(1000);
         cur.max_file_mb = s.max_file_mb.clamp(1, 100 * 1024);
+        cur.tap = if s.tap == "chat" { "chat".into() } else { "note".into() };
         cur.signature = s.signature.chars().take(500).collect();
     }
     st.store.save_settings();
@@ -483,7 +573,8 @@ pub fn run() {
             let stage = dir.join("stage"); // per test profile
             let store = Store::open(dir.clone(), files, stage);
             let relay = relay::Relay::load(&dir);
-            app.manage(App { store, relay });
+            app.manage(chat::Chat::load(&dir));
+            app.manage(App { store, relay, viewing: Mutex::default() });
             relay::start(app.handle().clone());
             let w = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default());
             #[cfg(desktop)]
@@ -497,6 +588,9 @@ pub fn run() {
             insets,
             probe,
             join,
+            sso,
+            sso_wait,
+            open_url,
             unlink,
             relay_info,
             reconnect,
@@ -513,12 +607,32 @@ pub fn run() {
             mark_read,
             mark_all_read,
             delete_message,
+            save_group,
+            delete_group,
+            take_launch,
             stage_open,
             stage_write,
             stage_drop,
             file_action,
             send,
             set_settings,
+            chat_viewing,
+            chat::chat_status,
+            chat::chat_rooms,
+            chat::chat_open,
+            chat::chat_messages,
+            chat::chat_older,
+            chat::chat_create,
+            chat::chat_rename,
+            chat::chat_invite,
+            chat::chat_leave,
+            chat::chat_mute,
+            chat::chat_read,
+            chat::chat_typing,
+            chat::chat_delete,
+            chat::chat_send,
+            chat::chat_file,
+            chat::chat_picture,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PopupMessenger");

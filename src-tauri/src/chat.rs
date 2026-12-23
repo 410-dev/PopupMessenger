@@ -644,6 +644,7 @@ pub fn chat_rooms(app: AppHandle) -> Vec<Value> {
 }
 
 /// Unread messages in rooms that are not muted.
+#[allow(dead_code)] // on phones the page counts
 pub fn unread(app: &AppHandle) -> i64 {
     let st = state(app);
     let known = host::conns(app);

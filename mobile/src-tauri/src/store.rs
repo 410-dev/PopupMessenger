@@ -33,6 +33,8 @@ pub struct Settings {
     pub max_files: u32,
     pub max_file_mb: u64,
     pub signature: String,
+    /// What tapping someone does: "note" or "chat".
+    pub tap: String,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             max_files: 10,
             max_file_mb: 1024,
             signature: String::new(),
+            tap: "note".into(),
         }
     }
 }
@@ -139,6 +142,27 @@ pub struct Sent {
     pub ts: u64,
 }
 
+/// People (or single devices, or addresses) written to together. Kept on the phone.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub members: Vec<Dest>,
+}
+
+/// Someone to send to.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dest {
+    /// The relay connection that sends to it (empty: the first).
+    pub conn: String,
+    /// "<account>", "<account>/<device>" or an address.
+    pub to: String,
+    /// What the UI calls it (addresses have no contact entry).
+    pub name: String,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
@@ -146,6 +170,7 @@ pub struct Data {
     pub sent: Vec<Sent>,
     /// Messages sent per account; puts frequent contacts first.
     pub counts: HashMap<String, u32>,
+    pub groups: Vec<Group>,
 }
 
 pub struct Store {

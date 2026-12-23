@@ -141,7 +141,7 @@ details.group div { padding-top: 5px; color: var(--mu); overflow-wrap: anywhere;
 /* ---------- writing ---------- */
 .to { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-height: 96px; overflow: auto; flex: none; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; max-width: 240px; padding: 0 4px 0 10px; border-radius: 14px; background: var(--hover); }
-.chip button { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: none; display: grid; place-items: center; color: var(--mu); }
+.chip button { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: none; display: grid; place-items: center; color: var(--mu); }
 .chip.off { color: var(--mu); }
 button.chip { padding: 0 12px 0 8px; border: 1px dashed var(--bd); background: none; color: var(--ac); }
 .compose { flex: 1; min-height: 38px; line-height: 1.55; padding: 10px 12px; }

@@ -4,6 +4,8 @@
   "version": "0.3.0",
   "identifier": "com.popupmessenger.mobile",
   "build": {
+    "beforeBuildCommand": "node sync-ui.mjs",
+    "beforeDevCommand": { "script": "node sync-ui.mjs", "wait": true },
     "frontendDist": "../ui"
   },
   "app": {

@@ -84,17 +84,19 @@ pub struct RelayConfig {
     /// Recently fetched server message ids, to drop redeliveries.
     pub seen: Vec<String>,
     pub features: Vec<String>,
+    /// Push services the server can use ("fcm", "apns").
+    pub push: Vec<String>,
     /// "allow", "device_off" or "all_off".
     pub hold: String,
 }
 
 impl RelayConfig {
-    fn has(&self, feature: &str) -> bool {
+    pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
 
     /// What the UI calls this connection: the tenancy, else the server.
-    fn label(&self) -> String {
+    pub fn label(&self) -> String {
         [&self.tenancy_name, &self.tenancy, &self.server_name, &self.url].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default()
     }
 
@@ -147,6 +149,8 @@ pub struct Conn {
     session: Mutex<Option<String>>,
     out: Mutex<Option<mpsc::UnboundedSender<Value>>>,
     waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    /// Chat events, handled one after the other (chat.rs).
+    chat: Mutex<Option<mpsc::UnboundedSender<Value>>>,
     /// Config changed, reconnect requested or removed.
     wake: Notify,
     /// The app came on or left the screen.
@@ -168,6 +172,7 @@ impl Conn {
             session: Mutex::new(None),
             out: Mutex::new(None),
             waiting: Mutex::new(HashMap::new()),
+            chat: Mutex::new(None),
             wake: Notify::new(),
             fg: Notify::new(),
             profile: Notify::new(),
@@ -181,11 +186,11 @@ impl Conn {
         self.session.lock().unwrap().is_some()
     }
 
-    fn cfg(&self) -> RelayConfig {
+    pub fn cfg(&self) -> RelayConfig {
         self.cfg.lock().unwrap().clone()
     }
 
-    fn has(&self, feature: &str) -> bool {
+    pub fn has(&self, feature: &str) -> bool {
         self.cfg.lock().unwrap().has(feature)
     }
 }
@@ -249,6 +254,11 @@ impl Relay {
         !self.conns.lock().unwrap().is_empty()
     }
 
+    /// The app is on screen.
+    pub fn on_screen(&self) -> bool {
+        self.foreground.load(Ordering::SeqCst)
+    }
+
     fn any_online(&self) -> bool {
         self.list().iter().any(|c| c.online())
     }
@@ -263,7 +273,7 @@ impl Relay {
 
     /// The device's credentials for a tenancy; the server-wide ones of a connection
     /// saved before tenancies go along when its account moves (protocol 8.3).
-    fn creds(&self, server: &str, tenancy: &str) -> Option<Creds> {
+    pub fn creds(&self, server: &str, tenancy: &str) -> Option<Creds> {
         let k = self.keyring.lock().unwrap();
         k.get(&cred_key(server, tenancy)).or_else(|| k.get(server)).cloned()
     }
@@ -536,11 +546,18 @@ pub async fn unlink(app: &AppHandle, id: &str) {
     let st = app.state::<App>();
     let Some(conn) = st.relay.get(id) else { return };
     if conn.online() {
-        let _ = timeout(Duration::from_secs(3), request(app, &conn, json!({ "t": "logout" }))).await;
+        let _ = timeout(Duration::from_secs(3), async {
+            if !conn.cfg().push.is_empty() {
+                let _ = request(app, &conn, json!({ "t": "push_token", "token": "" })).await;
+            }
+            let _ = request(app, &conn, json!({ "t": "logout" })).await;
+        })
+        .await;
     }
     conn.removed.store(true, Ordering::SeqCst);
     conn.wake.notify_one();
     st.relay.conns.lock().unwrap().retain(|c| c.id != conn.id);
+    crate::chat::forget(app, &conn.id);
     save(app);
     changed(app);
     contacts_changed(app);
@@ -619,7 +636,7 @@ pub fn info(app: &AppHandle) -> Value {
                 "url": c.url, "tls": c.tls, "fingerprint": c.fingerprint, "server_id": c.server_id, "server_name": c.server_name,
                 "server_version": c.server_version, "domain": c.domain, "tenancy": c.tenancy, "tenancy_name": c.tenancy_name,
                 "address": c.address, "username": c.username, "account": c.account,
-                "policy": c.policy, "my_key": my_key, "key_changed": changed, "features": c.features,
+                "policy": c.policy, "my_key": my_key, "key_changed": changed, "features": c.features, "push": c.push,
                 "hold": if c.has("hold") { json!(c.hold) } else { Value::Null },
             })
         })
@@ -700,6 +717,7 @@ async fn manager(app: AppHandle, conn: Arc<Conn>) {
         let r = session(&app, &conn).await;
         *conn.session.lock().unwrap() = None;
         *conn.out.lock().unwrap() = None;
+        *conn.chat.lock().unwrap() = None;
         conn.waiting.lock().unwrap().clear();
         keep_running(&app, !st.relay.foreground.load(Ordering::SeqCst) && st.relay.any_online());
         contacts_changed(&app); // everyone now reads as unknown
@@ -812,6 +830,7 @@ async fn session(app: &AppHandle, conn: &Arc<Conn>) -> Stop {
         c.server_version = h["server"]["version"].as_str().unwrap_or(&c.server_version).to_string();
         c.domain = h["server"]["domain"].as_str().unwrap_or(&c.domain).to_string();
         c.features = h["features"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+        c.push = h["push"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
         c.account = r["account"].as_str().unwrap_or(&c.account).to_string();
         c.address = r["address"].as_str().unwrap_or(&c.address).to_string();
         if r["username"].is_string() {
@@ -844,6 +863,18 @@ async fn session(app: &AppHandle, conn: &Arc<Conn>) -> Stop {
             sync_departments(&a, &c).await;
             let _ = hold(&a, &c.id, None).await;
             process_inbox(&a, &c).await;
+            register_push(&a, &c).await;
+        });
+    }
+    {
+        let (a, id) = (app.clone(), conn.id.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        *conn.chat.lock().unwrap() = Some(tx);
+        tauri::async_runtime::spawn(async move {
+            crate::chat::online(&a, &id).await;
+            while let Some(f) = rx.recv().await {
+                crate::chat::event(&a, &id, &f).await;
+            }
         });
     }
 
@@ -856,7 +887,8 @@ async fn session(app: &AppHandle, conn: &Arc<Conn>) -> Stop {
             f = read_frame(&mut rd, PING_EVERY * 3) => {
                 let f = match f { Ok(f) => f, Err(e) => break Stop::Net(e) };
                 if f["t"] == "event" {
-                    match f["e"].as_str().unwrap_or("") {
+                    let event = f["e"].as_str().unwrap_or("").to_string();
+                    match event.as_str() {
                         "inbox" => {
                             let a = app.clone();
                             let c = conn.clone();
@@ -867,6 +899,11 @@ async fn session(app: &AppHandle, conn: &Arc<Conn>) -> Stop {
                             conn.cfg.lock().unwrap().policy = f["policy"].clone();
                             save(app);
                             changed(app);
+                        }
+                        e if e.starts_with("chat") || e.starts_with("room") => {
+                            if let Some(tx) = conn.chat.lock().unwrap().as_ref() {
+                                let _ = tx.send(f);
+                            }
                         }
                         "kicked" => break Stop::Net(f["reason"].as_str().unwrap_or("서버가 연결을 끊었습니다").to_string()),
                         _ => {}
@@ -909,8 +946,28 @@ async fn session(app: &AppHandle, conn: &Arc<Conn>) -> Stop {
     stop
 }
 
-/// Sends a request on a control connection and waits for its reply.
-async fn request(app: &AppHandle, conn: &Conn, mut v: Value) -> Result<Value, String> {
+/// Where this phone gets push notifications, if the server can send them and the app
+/// was built with a push service (mobile/README.md).
+async fn register_push(app: &AppHandle, conn: &Conn) {
+    if conn.cfg().push.is_empty() {
+        return;
+    }
+    use tauri_plugin_pm_native::NativeExt;
+    let a = app.clone();
+    let Ok(Ok((platform, token))) = tauri::async_runtime::spawn_blocking(move || a.native().push_token()).await else { return };
+    if !token.is_empty() && conn.cfg().push.contains(&platform) {
+        let _ = request(app, conn, json!({ "t": "push_token", "platform": platform, "token": token })).await;
+    }
+}
+
+/// Sends a request on a control connection and waits for its reply; a refusal is `Err`.
+async fn request(app: &AppHandle, conn: &Conn, v: Value) -> Result<Value, String> {
+    let r = request_raw(app, conn, v).await?;
+    if r["t"] == "err" { Err(err_text(&r)) } else { Ok(r) }
+}
+
+/// Like `request`, with a refusal as the server put it.
+pub async fn request_raw(app: &AppHandle, conn: &Conn, mut v: Value) -> Result<Value, String> {
     let st = app.state::<App>();
     let rid = format!("c{}", st.relay.rid.fetch_add(1, Ordering::Relaxed));
     v["rid"] = json!(rid);
@@ -922,7 +979,7 @@ async fn request(app: &AppHandle, conn: &Conn, mut v: Value) -> Result<Value, St
         return Err(not_connected());
     }
     let r = timeout(REQ_TIMEOUT, rx).await.map_err(|_| "서버 응답 시간 초과".to_string())?.map_err(|_| "서버 연결이 끊어졌습니다".to_string())?;
-    if r["t"] == "err" { Err(err_text(&r)) } else { Ok(r) }
+    Ok(r)
 }
 
 /// Tells the relays about a changed name, status or limit.
@@ -974,7 +1031,7 @@ pub async fn lookup(app: &AppHandle, query: &str) -> Result<Value, String> {
     Err(if last == not_connected() { last } else { "찾을 수 없습니다".into() })
 }
 
-async fn sync_contacts(app: &AppHandle, conn: &Conn) {
+pub async fn sync_contacts(app: &AppHandle, conn: &Conn) {
     let since = conn.cfg.lock().unwrap().contacts_since;
     let Ok(r) = request(app, conn, json!({ "t": "contacts", "since": since })).await else { return };
     let list = r["list"].as_array().cloned().unwrap_or_default();
@@ -1323,7 +1380,7 @@ pub fn member_id(app: &AppHandle, member_conn: &str, to: &str, conn: &str) -> St
 
 // ---------------------------------------------------------------- transfers
 
-async fn transfer_conn(conn: &Conn) -> Result<Stream, String> {
+pub async fn transfer_conn(conn: &Conn) -> Result<Stream, String> {
     let cfg = conn.cfg();
     let session = conn.session.lock().unwrap().clone().ok_or_else(not_connected)?;
     let (mut io, _) = connect(&cfg.url, cfg.tls, Some(&cfg.fingerprint)).await?;

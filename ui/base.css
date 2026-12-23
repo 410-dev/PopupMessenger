@@ -49,7 +49,7 @@
 .log > :first-child { margin-top: auto; }
 .log .day { align-self: center; margin: 14px 0 8px; font-size: .82em; color: var(--mu); padding: 2px 10px; border-radius: 10px; background: var(--panel); }
 .log .sys { align-self: center; margin: 6px 24px; font-size: .87em; color: var(--mu); text-align: center; overflow-wrap: anywhere; }
-.log .top { align-self: center; padding: 6px 12px; font-size: .87em; color: var(--mu); }
+.log .edge { align-self: center; padding: 6px 12px; font-size: .87em; color: var(--mu); }
 .line { position: relative; display: flex; gap: 8px; margin-top: 3px; align-items: flex-end; }
 .line.first { margin-top: 12px; }
 .line .face { flex: none; width: 32px; align-self: flex-start; }
@@ -102,7 +102,7 @@
 .write .round.go { background: var(--fill); color: var(--on); }
 .write .round.go:disabled { background: var(--hover); color: var(--mu); opacity: 1; }
 .fchip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 28px; padding: 0 4px 0 10px; border: 1px solid var(--bd); border-radius: 8px; background: var(--raise); font-size: .9em; }
-.fchip button { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--mu); }
+.fchip button { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--mu); }
 .fchip button:hover { background: var(--hover); color: var(--fg); }
 .blank { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 32px 24px; text-align: center; color: var(--mu); }
 .blank svg { opacity: .55; }

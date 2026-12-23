@@ -152,11 +152,16 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
       draw();
     };
     const safe = !PROGRAM.test(f.name);
-    return h('div', { class: 'fcard' }, ic('file', 20),
+    const ready = !m.pending && !m.files_expired && p == null;
+    const items = [safe && ['pop', '열기', () => act('open')], ChatHost.touch && ['share', '공유', () => act('share')], ['save', '저장', () => act('save')]].filter(Boolean);
+    // A phone has no room for the buttons: the card opens them as a menu.
+    const menu = ready && ChatHost.touch && (() => {
+      const close = ChatHost.dialog(f.name, h('div', { class: 'menu' }, items.map(([i, t, g]) => h('button', { type: 'button', onclick: async () => { await close(); g(); } }, ic(i, 18), t))), {});
+    });
+    return h('div', { class: 'fcard', role: menu ? 'button' : null, tabindex: menu ? 0 : null, onclick: menu || null }, ic('file', 20),
       h('div', { class: 'i' }, h('b', { class: 'cut', title: f.name }, f.name),
         p != null ? h('progress', { max: 1, value: p }) : h('span', {}, m.files_expired ? '보관 기간이 지나 삭제됨' : size(f.size))),
-      !m.pending && !m.files_expired && p == null && [safe && iconBtn(ChatHost.touch ? 'pop' : 'pop', '열기', () => act('open')),
-        ChatHost.touch && iconBtn('share', '공유', () => act('share')), iconBtn('save', '저장', () => act('save'))]);
+      ready && !ChatHost.touch && items.map(([i, t, g]) => iconBtn(i, t, g)));
   }
 
   function lookAt(m, f, i) {
@@ -217,10 +222,10 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     const bottom = log.scrollHeight - log.scrollTop;
     const all = [...msgs, ...pending];
     const out = [];
-    if (error) out.push(h('div', { class: 'top er' }, error));
-    else if (!loaded) out.push(h('div', { class: 'top' }, '불러오는 중…'));
-    else if (more) out.push(h('button', { type: 'button', class: 'top link', onclick: older }, '이전 메시지 보기'));
-    else if (!all.length) out.push(h('div', { class: 'top' }, '첫 메시지를 보내 보세요'));
+    if (error) out.push(h('div', { class: 'edge er' }, error));
+    else if (!loaded) out.push(h('div', { class: 'edge' }, '불러오는 중…'));
+    else if (more) out.push(h('button', { type: 'button', class: 'edge link', onclick: older }, '이전 메시지 보기'));
+    else if (!all.length) out.push(h('div', { class: 'edge' }, '첫 메시지를 보내 보세요'));
     let prev = null;
     all.forEach((m, i) => {
       if (!prev || !sameDay(prev.ts, m.ts)) { out.push(h('div', { class: 'day' }, dayName(m.ts))); prev = null; }

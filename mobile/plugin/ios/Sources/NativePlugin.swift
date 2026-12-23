@@ -2,6 +2,7 @@ import Foundation
 import SwiftRs
 import Tauri
 import UIKit
+import UserNotifications
 import WebKit
 
 struct PathArgs: Decodable {
@@ -12,7 +13,7 @@ struct KeepRunningArgs: Decodable {
   let on: Bool
 }
 
-class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate {
+class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate, UNUserNotificationCenterDelegate {
   // Kept alive while its preview is on screen.
   private var doc: UIDocumentInteractionController?
 
@@ -21,6 +22,117 @@ class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate {
   // above the home indicator and the strip below it showed the white native view.
   override func load(webview: WKWebView) {
     webview.scrollView.contentInsetAdjustmentBehavior = .never
+    page = webview
+    DispatchQueue.main.async { self.hookAppDelegate() }
+  }
+
+  // MARK: opened by another app, push
+
+  private weak var page: WKWebView?
+  private var sharedFiles: [String] = []
+  private var tapped: JsonObject?
+  private var tokenWaiters: [(String) -> Void] = []
+
+  /// The app delegate is Tauri's; the messages it does not pass on are taken here.
+  private func hookAppDelegate() {
+    guard let delegate = UIApplication.shared.delegate, let cls: AnyClass = object_getClass(delegate) else { return }
+
+    // "Open in PopupMessenger" on the share sheet. The file may be someone's original,
+    // readable only during this call: copy it.
+    let openSel = NSSelectorFromString("application:openURL:options:")
+    let original = class_getInstanceMethod(cls, openSel).map { method_getImplementation($0) }
+    let open: @convention(block) (AnyObject, UIApplication, NSURL, NSDictionary) -> Bool = { [weak self] me, app, url, options in
+      if url.isFileURL {
+        self?.copyIn(url as URL)
+        return true
+      }
+      guard let original = original else { return false }
+      typealias Open = @convention(c) (AnyObject, Selector, UIApplication, NSURL, NSDictionary) -> Bool
+      return unsafeBitCast(original, to: Open.self)(me, openSel, app, url, options)
+    }
+    class_replaceMethod(cls, openSel, imp_implementationWithBlock(open), "B@:@@@")
+
+    let got: @convention(block) (AnyObject, UIApplication, NSData) -> Void = { [weak self] _, _, token in
+      self?.answerToken((token as Data).map { String(format: "%02x", $0) }.joined())
+    }
+    class_replaceMethod(cls, NSSelectorFromString("application:didRegisterForRemoteNotificationsWithDeviceToken:"), imp_implementationWithBlock(got), "v@:@@")
+    let failed: @convention(block) (AnyObject, UIApplication, NSError) -> Void = { [weak self] _, _, _ in self?.answerToken("") }
+    class_replaceMethod(cls, NSSelectorFromString("application:didFailToRegisterForRemoteNotificationsWithError:"), imp_implementationWithBlock(failed), "v@:@@")
+    if pushEnabled { UNUserNotificationCenter.current().delegate = self }
+  }
+
+  private func copyIn(_ url: URL) {
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("incoming/" + UUID().uuidString)
+    let to = dir.appendingPathComponent(url.lastPathComponent)
+    do {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      try FileManager.default.copyItem(at: url, to: to)
+      sharedFiles.append(to.path)
+      tellPage()
+    } catch {
+      NSLog("PopupMessenger: cannot read the shared file: \(error)")
+    }
+  }
+
+  private func tellPage() {
+    page?.evaluateJavaScript("window.__pmLaunch && window.__pmLaunch()", completionHandler: nil)
+  }
+
+  @objc public func takeLaunch(_ invoke: Invoke) throws {
+    DispatchQueue.main.async {
+      var out: JsonObject = ["files": self.sharedFiles, "text": ""]
+      if let t = self.tapped { out["open"] = t }
+      self.sharedFiles = []
+      self.tapped = nil
+      invoke.resolve(out)
+    }
+  }
+
+  @objc public func openUrl(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(PathArgs.self)
+    guard let url = URL(string: args.path), ["http", "https"].contains(url.scheme ?? "") else {
+      invoke.reject("열 수 없는 주소입니다")
+      return
+    }
+    DispatchQueue.main.async { UIApplication.shared.open(url) { ok in ok ? invoke.resolve() : invoke.reject("브라우저를 열 수 없습니다") } }
+  }
+
+  /// `PMPushEnabled` in Info.plist: set it once the app is signed with a developer
+  /// account and has the push entitlement (mobile/README.md).
+  private var pushEnabled: Bool { Bundle.main.object(forInfoDictionaryKey: "PMPushEnabled") as? Bool ?? false }
+
+  @objc public func pushToken(_ invoke: Invoke) throws {
+    guard pushEnabled else {
+      invoke.resolve(["platform": "apns", "token": ""])
+      return
+    }
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { allowed, _ in
+      DispatchQueue.main.async {
+        guard allowed else {
+          invoke.resolve(["platform": "apns", "token": ""])
+          return
+        }
+        self.tokenWaiters.append { invoke.resolve(["platform": "apns", "token": $0]) }
+        UIApplication.shared.registerForRemoteNotifications()
+      }
+    }
+  }
+
+  private func answerToken(_ token: String) {
+    let waiting = tokenWaiters
+    tokenWaiters = []
+    waiting.forEach { $0(token) }
+  }
+
+  /// A tapped notification: the page opens what it is about.
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+    let info = response.notification.request.content.userInfo
+    let text = { (k: String) in info[k] as? String ?? "" }
+    tapped = ["kind": text("kind"), "tenancy": text("tenancy"), "room": text("room")]
+    tellPage()
+    done()
   }
 
   private func fileURL(_ invoke: Invoke) -> URL? {
