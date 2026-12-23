@@ -3,6 +3,7 @@
 mod chat;
 mod chat_host;
 mod e2ee;
+mod lan_chat;
 mod net;
 mod relay;
 mod relay_io;
@@ -61,6 +62,10 @@ async fn save_settings(app: AppHandle, s: Settings) -> Result<(), String> {
             name: if name.is_empty() { cur.name.clone() } else { name },
             download_dir: if dir.is_empty() { cur.download_dir.clone() } else { dir.to_string() },
             max_files: s.max_files.clamp(0, 10_000),
+            main_size: cur.main_size,
+            start_tab: if ui::TABS.contains(&s.start_tab.as_str()) { s.start_tab.clone() } else { "people".into() },
+            recent_max: s.recent_max.clamp(1, 30),
+            people_max: s.people_max.clamp(10, 1000),
             dblclick: if s.dblclick == "chat" { "chat".into() } else { "note".into() },
             max_file_gb: if s.max_file_gb.is_finite() { s.max_file_gb.clamp(0.0, 1.0e6) } else { cur.max_file_gb },
             scan_span: s.scan_span.clamp(1, 1000),
@@ -594,11 +599,30 @@ fn main() {
             chat::chat_delete,
             chat::chat_send,
             chat::chat_file,
-            chat::chat_picture
+            chat::chat_picture,
+            chat::chat_alias,
+            chat::chat_clear,
+            chat::chat_account_name,
+            lan_chat::lan_chat_rooms,
+            lan_chat::lan_chat_open,
+            lan_chat::lan_chat_messages,
+            lan_chat::lan_chat_older,
+            lan_chat::lan_chat_create,
+            lan_chat::lan_chat_send,
+            lan_chat::lan_chat_read,
+            lan_chat::lan_chat_typing,
+            lan_chat::lan_chat_delete,
+            lan_chat::lan_chat_mute,
+            lan_chat::lan_chat_alias,
+            lan_chat::lan_chat_clear,
+            lan_chat::lan_chat_file,
+            lan_chat::lan_chat_picture
         ])
         .on_window_event(|w, e| {
-            if let tauri::WindowEvent::Destroyed = e {
-                ui::forget(w.app_handle(), w.label());
+            match e {
+                tauri::WindowEvent::CloseRequested { .. } => ui::remember_size(w),
+                tauri::WindowEvent::Destroyed => ui::forget(w.app_handle(), w.label()),
+                _ => {}
             }
         })
         .setup(move |app| {
@@ -621,6 +645,7 @@ fn main() {
             };
             let (tcp, udp, port) = net::bind().ok_or("55000~65500 범위에 사용 가능한 포트가 없습니다")?;
             app.manage(chat::Chat::load(&dir));
+            app.manage(lan_chat::LanChat::load(&dir));
             app.manage(AppState::new(dir, port, settings, dl));
             app.state::<AppState>().save_settings();
 

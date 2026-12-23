@@ -293,7 +293,7 @@ pub async fn send_bye(app: &AppHandle) {
 
 // ---------------------------------------------------------------- framing
 
-async fn write_frame(s: &mut TcpStream, v: &Value) -> Result<(), String> {
+pub async fn write_frame(s: &mut TcpStream, v: &Value) -> Result<(), String> {
     let b = serde_json::to_vec(v).map_err(es)?;
     timeout(IO_TIMEOUT, async {
         s.write_u32(b.len() as u32).await?;
@@ -304,7 +304,7 @@ async fn write_frame(s: &mut TcpStream, v: &Value) -> Result<(), String> {
     .map_err(es)
 }
 
-async fn read_frame(s: &mut TcpStream, wait: Duration) -> Result<Value, String> {
+pub async fn read_frame(s: &mut TcpStream, wait: Duration) -> Result<Value, String> {
     timeout(wait, async {
         let n = s.read_u32().await.map_err(es)?;
         if n > MAX_FRAME {
@@ -347,26 +347,93 @@ async fn handle_conn(app: AppHandle, mut s: TcpStream, addr: SocketAddr) -> Resu
             write_frame(&mut s, &json!({ "t": "meta", "me": me })).await
         }
         Some("msg") => receive(app, s, addr, hdr).await,
+        Some("chat") => receive_chat(app, s, addr, hdr).await,
+        Some("chat_ctl") => {
+            let from: Meta = serde_json::from_value(hdr["from"].clone()).map_err(es)?;
+            upsert_peer(&app, from.clone(), addr.ip());
+            crate::lan_chat::on_control(&app, &from, &hdr);
+            write_frame(&mut s, &json!({ "t": "ok" })).await
+        }
         _ => Err("unknown request".into()),
+    }
+}
+
+/// Why these attachments cannot be taken, if so.
+fn refusal(app: &AppHandle, files: &[FileHdr]) -> Option<String> {
+    let (max_files, max_size, _, free) = app.state::<AppState>().limits();
+    let total = files.iter().fold(0u64, |n, f| n.saturating_add(f.size));
+    if files.len() > max_files as usize {
+        Some(format!("첨부파일은 최대 {max_files}개까지 받을 수 있습니다"))
+    } else if let Some(f) = files.iter().find(|f| f.size > max_size) {
+        Some(format!("'{}' 파일이 허용 크기({})를 초과합니다", f.name, human(max_size)))
+    } else if total > 0 && total.saturating_add(DISK_MARGIN) > free {
+        Some("받는 사람의 디스크 공간이 부족합니다".to_string())
+    } else {
+        None
+    }
+}
+
+/// A chat message (lan_chat.rs): kept only once all of it is here.
+async fn receive_chat(app: AppHandle, mut s: TcpStream, addr: SocketAddr, hdr: Value) -> Result<(), String> {
+    let h: MsgHdr = serde_json::from_value(hdr.clone()).map_err(es)?;
+    upsert_peer(&app, h.from.clone(), addr.ip());
+    let id = hdr["id"].as_str().unwrap_or("").to_string();
+    let r = match crate::lan_chat::known(&app, &h.from.id, &id) {
+        // Sent again because our answer was lost.
+        Ok(true) => return write_frame(&mut s, &json!({ "t": "done" })).await,
+        Ok(false) => refusal(&app, &h.files),
+        Err(e) => Some(e),
+    };
+    if let Some(r) = r {
+        let _ = write_frame(&mut s, &json!({ "t": "err", "reason": r })).await;
+        return Err(r);
+    }
+    write_frame(&mut s, &json!({ "t": "ok" })).await?;
+    let r: Result<Vec<FileEntry>, String> = async {
+        let mut saved = Vec::new();
+        let mut buf = vec![0u8; CHUNK];
+        for (i, f) in h.files.iter().enumerate() {
+            let dir = crate::lan_chat::incoming_dir(&app, &id, i);
+            std::fs::create_dir_all(&dir).map_err(es)?;
+            let name = sanitize(&f.name);
+            let path = dir.join(&name);
+            let mut file = tokio::fs::File::create(&path).await.map_err(es)?;
+            let mut remain = f.size;
+            while remain > 0 {
+                let want = remain.min(CHUNK as u64) as usize;
+                let n = timeout(IO_TIMEOUT, s.read(&mut buf[..want])).await.map_err(|_| "시간 초과".to_string())?.map_err(es)?;
+                if n == 0 {
+                    return Err("연결이 끊어졌습니다".into());
+                }
+                file.write_all(&buf[..n]).await.map_err(es)?;
+                remain -= n as u64;
+            }
+            file.flush().await.map_err(es)?;
+            saved.push(FileEntry { name, size: f.size, path: path.to_string_lossy().into_owned() });
+        }
+        Ok(saved)
+    }
+    .await;
+    match r {
+        Ok(files) => {
+            crate::lan_chat::receive(&app, &h.from, &hdr, files);
+            write_frame(&mut s, &json!({ "t": "done" })).await
+        }
+        Err(e) => {
+            if let Some(d) = crate::lan_chat::incoming_dir(&app, &id, 0).parent() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+            Err(e)
+        }
     }
 }
 
 async fn receive(app: AppHandle, mut s: TcpStream, addr: SocketAddr, hdr: Value) -> Result<(), String> {
     let h: MsgHdr = serde_json::from_value(hdr).map_err(es)?;
     upsert_peer(&app, h.from.clone(), addr.ip());
-    let (max_files, max_size, dir, free) = app.state::<AppState>().limits();
+    let dir = app.state::<AppState>().limits().2;
     let total: u64 = h.files.iter().map(|f| f.size).sum();
-
-    let reject = if h.files.len() > max_files as usize {
-        Some(format!("첨부파일은 최대 {max_files}개까지 받을 수 있습니다"))
-    } else if let Some(f) = h.files.iter().find(|f| f.size > max_size) {
-        Some(format!("'{}' 파일이 허용 크기({})를 초과합니다", f.name, human(max_size)))
-    } else if total > 0 && total.saturating_add(DISK_MARGIN) > free {
-        Some("받는 사람의 디스크 공간이 부족합니다".to_string())
-    } else {
-        None
-    };
-    if let Some(r) = reject {
+    if let Some(r) = refusal(&app, &h.files) {
         let _ = write_frame(&mut s, &json!({ "t": "err", "reason": r })).await;
         return Err(r);
     }
@@ -860,12 +927,6 @@ enum LanErr {
     Net(String),
 }
 
-impl From<String> for LanErr {
-    fn from(e: String) -> Self {
-        LanErr::Net(e)
-    }
-}
-
 async fn send_lan(
     app: &AppHandle,
     job: &str,
@@ -874,7 +935,44 @@ async fn send_lan(
     files: &[(String, String, u64)],
     group: Option<&GroupInfo>,
 ) -> Result<(), LanErr> {
-    let refused = |e: String| LanErr::Refused(e);
+    let fl: Vec<Value> = files.iter().map(|(_, n, sz)| json!({ "name": n, "size": sz })).collect();
+    let mut hdr = json!({ "t": "msg", "id": new_id(), "text": text, "files": fl });
+    if let Some(g) = group {
+        hdr["group"] = json!(g);
+    }
+    let total: u64 = files.iter().map(|f| f.2).sum();
+    let mut last = Instant::now();
+    stream(app, p, hdr, files, |done| {
+        if last.elapsed() >= PROGRESS_EVERY {
+            last = Instant::now();
+            let _ = app.emit("send-progress", json!({ "job": job, "to": p.name, "done": done, "total": total }));
+        }
+    })
+    .await
+    .map_err(|(net, e)| if net { LanErr::Net(e) } else { LanErr::Refused(e) })
+}
+
+pub async fn connect(p: &Peer) -> Result<TcpStream, String> {
+    let ip: IpAddr = p.ip.parse().map_err(|_| "주소 없음".to_string())?;
+    let s = timeout(Duration::from_secs(5), TcpStream::connect(SocketAddr::new(ip, p.port)))
+        .await
+        .map_err(|_| "연결 시간 초과 (오프라인?)".to_string())?
+        .map_err(|e| format!("연결 실패: {e}"))?;
+    let _ = s.set_nodelay(true);
+    Ok(s)
+}
+
+/// Sends a header and the attachments it names to a LAN peer. `Err((network failure, why))`:
+/// otherwise the peer refused.
+pub async fn stream(
+    app: &AppHandle,
+    p: &Peer,
+    mut hdr: Value,
+    files: &[(String, String, u64)],
+    mut progress: impl FnMut(u64),
+) -> Result<(), (bool, String)> {
+    let refused = |e: String| (false, e);
+    let net = |e: String| (true, e);
     if p.max_files > 0 && files.len() > p.max_files as usize {
         return Err(refused(format!("받는 사람은 첨부파일을 {}개까지 받습니다", p.max_files)));
     }
@@ -883,51 +981,36 @@ async fn send_lan(
             return Err(refused(format!("'{n}' 파일이 받는 사람의 허용 크기({})를 초과합니다", human(p.max_file_size))));
         }
     }
-    let ip: IpAddr = p.ip.parse().map_err(|_| "주소 없음".to_string())?;
-    let mut s = timeout(Duration::from_secs(5), TcpStream::connect(SocketAddr::new(ip, p.port)))
-        .await
-        .map_err(|_| "연결 시간 초과 (오프라인?)".to_string())?
-        .map_err(|e| format!("연결 실패: {e}"))?;
-    let _ = s.set_nodelay(true);
-
-    let me = app.state::<AppState>().my_meta();
-    let fl: Vec<Value> = files.iter().map(|(_, n, sz)| json!({ "name": n, "size": sz })).collect();
-    let mut hdr = json!({ "t": "msg", "id": new_id(), "from": me, "text": text, "files": fl });
-    if let Some(g) = group {
-        hdr["group"] = json!(g);
+    let mut s = connect(p).await.map_err(net)?;
+    hdr["from"] = json!(app.state::<AppState>().my_meta());
+    write_frame(&mut s, &hdr).await.map_err(net)?;
+    let r = read_frame(&mut s, IO_TIMEOUT).await.map_err(net)?;
+    match r["t"].as_str() {
+        Some("ok") => {}
+        Some("done") => return Ok(()), // it has this chat message already
+        _ => return Err(refused(r["reason"].as_str().unwrap_or("거부되었습니다").to_string())),
     }
-    write_frame(&mut s, &hdr).await?;
-    let r = read_frame(&mut s, IO_TIMEOUT).await?;
-    if r["t"] != "ok" {
-        return Err(refused(r["reason"].as_str().unwrap_or("거부되었습니다").to_string()));
-    }
-
-    let total: u64 = files.iter().map(|f| f.2).sum();
     let mut done: u64 = 0;
-    let mut last = Instant::now();
     let mut buf = vec![0u8; CHUNK];
     for (path, _, size) in files {
-        let mut f = tokio::fs::File::open(path).await.map_err(es)?;
+        let mut f = tokio::fs::File::open(path).await.map_err(|e| net(e.to_string()))?;
         let mut remain = *size;
         while remain > 0 {
             let want = remain.min(CHUNK as u64) as usize;
-            let n = f.read(&mut buf[..want]).await.map_err(es)?;
+            let n = f.read(&mut buf[..want]).await.map_err(|e| net(e.to_string()))?;
             if n == 0 {
                 return Err(refused("전송 중 파일이 변경되었습니다".into()));
             }
             timeout(IO_TIMEOUT, s.write_all(&buf[..n]))
                 .await
-                .map_err(|_| "시간 초과".to_string())?
-                .map_err(|_| "받는 쪽에서 연결을 끊었습니다".to_string())?;
+                .map_err(|_| net("시간 초과".into()))?
+                .map_err(|_| net("받는 쪽에서 연결을 끊었습니다".into()))?;
             remain -= n as u64;
             done += n as u64;
-            if last.elapsed() >= PROGRESS_EVERY {
-                last = Instant::now();
-                let _ = app.emit("send-progress", json!({ "job": job, "to": p.name, "done": done, "total": total }));
-            }
+            progress(done);
         }
     }
     let _ = s.flush().await;
-    let r = read_frame(&mut s, IO_TIMEOUT * 2).await?;
-    if r["t"] == "done" { Ok(()) } else { Err("전송이 완료되지 않았습니다".to_string().into()) }
+    let r = read_frame(&mut s, IO_TIMEOUT * 2).await.map_err(net)?;
+    if r["t"] == "done" { Ok(()) } else { Err(net("전송이 완료되지 않았습니다".into())) }
 }

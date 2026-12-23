@@ -59,7 +59,7 @@ nav.tabs .count { position: absolute; top: 4px; left: calc(50% + 5px); }
 .row .t1 b { font-weight: 600; }
 .row .t2 { display: flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--mu); }
 .row .t2 .cut { flex: 1; }
-.row .when { margin-left: auto; flex: none; font-size: 12px; color: var(--mu); }
+.row .when { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; font-size: 12px; color: var(--mu); }
 .row.unread .t1 b, .row.unread .t2 .cut { font-weight: 700; color: var(--fg); }
 .row.sub { min-height: 50px; padding-left: 76px; }
 .row input[type=checkbox] { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--fill); }
@@ -84,7 +84,7 @@ nav.tabs .count { position: absolute; top: 4px; left: calc(50% + 5px); }
 .form { display: flex; flex-direction: column; gap: 12px; }
 .form p, .content p { margin: 0; }
 label.f { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--mu); }
-input:not([type=checkbox]), textarea, select { width: 100%; border: 1px solid var(--bd); border-radius: 12px; background: var(--bg); padding: 11px 13px; font-size: 16px; color: var(--fg);
+input:not([type=checkbox], [type=radio]), textarea, select { width: 100%; border: 1px solid var(--bd); border-radius: 12px; background: var(--bg); padding: 11px 13px; font-size: 16px; color: var(--fg);
   user-select: text; -webkit-user-select: text; outline: none; }
 input::placeholder, textarea::placeholder { color: var(--mu); }
 input:focus, textarea:focus { border-color: var(--ac); }
@@ -198,3 +198,6 @@ button.chip { gap: 5px; padding: 0 14px 0 10px; border: 1px dashed var(--bd); ba
   background: #22262c; color: #fff; padding: 11px 18px; border-radius: 14px; font-size: 14px; width: max-content; max-width: calc(100vw - 40px); text-align: center; overflow-wrap: anywhere; opacity: 0; transition: opacity .2s; }
 #toast.on { opacity: 1; }
 .row .t1 .mu.cut { flex-shrink: 20; }
+label.check { display: flex; align-items: flex-start; gap: 12px; padding: 6px 0; }
+label.check input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--fill); }
+label.check small { display: block; color: var(--mu); }

@@ -5,20 +5,33 @@
 //   toast(text), pickFiles(limits) -> [{ref, name, size}], dropFile(f)
 //   viewing(conn, room) tells the app what is on screen (no notifications for it)
 //   touch               a phone: long press instead of hover, Enter makes a new line
+//   lan                 (computers) chats with LAN devices that use no relay of ours:
+//                       their contacts are contacts('lan')
+const LAN = 'lan';
+/** Chats on the LAN need no server; their commands have the same names after "lan_". */
+const call = (cmd, args) => invoke((args.conn || args.msg?.conn) === LAN ? `lan_${cmd}` : cmd, args);
+
 const Chat = {
   rooms: [],
+  /** Relay connections; the LAN is not one of them. */
   status: [],
   async load() {
-    [Chat.rooms, Chat.status] = await Promise.all([invoke('chat_rooms'), invoke('chat_status')]);
+    const [rooms, status, lan] = await Promise.all([invoke('chat_rooms'), invoke('chat_status'), ChatHost.lan ? invoke('lan_chat_rooms') : []]);
+    Chat.rooms = [...rooms, ...lan].sort((a, b) => b.ts - a.ts);
+    Chat.status = status;
   },
+  /** What the room list shows: not the rooms the user deleted. */
+  listed: () => Chat.rooms.filter((r) => !r.hidden),
   room: (conn, id) => Chat.rooms.find((r) => r.conn === conn && r.id === id),
   unread: () => Chat.rooms.reduce((n, r) => n + (r.muted ? 0 : r.unread), 0),
-  conn: (id) => Chat.status.find((c) => c.id === id),
+  conn: (id) => (id === LAN ? { id: LAN, label: 'LAN', online: true, chat: true, me: 'me' } : Chat.status.find((c) => c.id === id)),
   usable: () => Chat.status.filter((c) => c.chat),
 };
 
 const others = (r) => r.members.filter((m) => m.account !== r.me);
 const memberName = (m) => m.name || m.username || '이름 없음';
+/** Whoever wrote it, as they are called now (not as the device they used was called). */
+const writer = (r, m) => { const x = r.members.find((y) => y.account === m.from); return x ? memberName(x) : m.from_name; };
 function roomTitle(r) {
   if (r.name) return r.name;
   const o = others(r);
@@ -26,6 +39,7 @@ function roomTitle(r) {
   return r.kind === 'direct' && r.last?.from && r.last.from !== r.me ? r.last.from_name : r.kind === 'direct' ? '나와의 채팅' : '빈 채팅방';
 }
 function roomState(r) {
+  if (r.conn === LAN) return ChatHost.lanState(r.id);
   const o = others(r);
   return r.kind === 'direct' && o.length === 1 ? ChatHost.contacts(r.conn).find((c) => c.account === o[0].account)?.state || 'off' : null;
 }
@@ -49,16 +63,16 @@ function brief(m) {
 }
 
 /** One line of the room list. */
-function roomRow(r, { on, onclick, ondblclick }) {
+function roomRow(r, { on, onclick, ondblclick, onmenu }) {
   const last = r.last;
   const mine = last && last.kind === 'msg' && last.from === r.me;
-  return h('div', { class: `row roomrow${on ? ' on' : ''}${r.unread ? ' unread' : ''}`, role: 'button', tabindex: 0, onclick, ondblclick,
+  return h('div', { class: `row roomrow${on ? ' on' : ''}${r.unread ? ' unread' : ''}`, role: 'button', tabindex: 0, onclick, ondblclick, oncontextmenu: onmenu,
     onkeydown: (e) => { if (e.key === 'Enter') onclick(); } },
   roomAvatar(r),
   h('div', { class: 'main' },
     h('div', { class: 't1' }, h('b', { class: 'cut' }, roomTitle(r)), r.kind === 'group' && h('span', { class: 'mu num' }, r.members.length),
-      r.muted && h('span', { class: 'mu', title: '알림 꺼짐' }, ic('mute', 13)), h('span', { class: 'when' }, time(r.ts))),
-    h('div', { class: 't2' }, h('span', { class: 'cut' }, last ? (mine ? '나: ' : r.kind === 'group' && last.kind === 'msg' ? `${last.from_name}: ` : '') + brief(last) : '아직 메시지가 없습니다'),
+      r.muted && h('span', { class: 'mu', title: '알림 꺼짐' }, ic('mute', 13)), h('span', { class: 'when' }, r.conn === LAN && h('span', { class: 'tag lan', title: '릴레이 계정이 없는 같은 네트워크의 기기입니다. 대화는 이 컴퓨터에만 저장됩니다' }, 'LAN'), time(r.ts))),
+    h('div', { class: 't2' }, h('span', { class: 'cut' }, last ? (mine ? '나: ' : r.kind === 'group' && last.kind === 'msg' ? `${writer(r, last)}: ` : '') + brief(last) : '아직 메시지가 없습니다'),
       count(r.unread, r.muted))));
 }
 
@@ -94,7 +108,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   const ta = h('textarea', { rows: 1, placeholder: '메시지 입력', 'aria-label': '메시지 입력', value: drafts.get(key) || '', oninput: () => {
     drafts.set(key, ta.value);
     grow();
-    if (ta.value && Date.now() - lastSent > 3000) { lastSent = Date.now(); invoke('chat_typing', { conn, room: id }).catch(() => {}); }
+    if (ta.value && Date.now() - lastSent > 3000) { lastSent = Date.now(); call('chat_typing', { conn, room: id }).catch(() => {}); }
   } });
   const go = h('button', { type: 'button', class: 'round go', title: '보내기', 'aria-label': '보내기', onclick: () => submit() }, ic('send', 19));
   const add = h('button', { type: 'button', class: 'round', title: '파일 첨부', 'aria-label': '파일 첨부', onclick: async () => addFiles(await ChatHost.pickFiles()) }, ic('clip', 19));
@@ -115,7 +129,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     if (!room) return;
     const n = room.members.length;
     const st = roomState(room);
-    const sub = room.kind === 'group' ? `${n}명` : st ? STATE[st] : others(room).length ? '' : '내 기기 사이에서 메모와 파일을 주고받습니다';
+    const sub = conn === LAN ? `${STATE[st] || ''} · 이 컴퓨터에만 저장` : room.kind === 'group' ? `${n}명` : st ? STATE[st] : others(room).length ? '' : '내 기기 사이에서 메모와 파일을 주고받습니다';
     const c = Chat.conn(conn);
     put(head, left, roomAvatar(room), h('div', { class: 'who' }, h('b', { class: 'cut' }, roomTitle(room)), h('span', { class: 'cut' },
       c && !c.online ? '서버에 연결하는 중…' : [sub, c?.e2ee && '종단간 암호화'].filter(Boolean).join(' · '))),
@@ -131,7 +145,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
       else {
         img.classList.add('wait');
         const end = atEnd();
-        invoke('chat_picture', { conn, room: id, id: m.id, idx: i }).then((u) => {
+        call('chat_picture', { conn, room: id, id: m.id, idx: i }).then((u) => {
           pictures.set(k, u);
           img.onload = () => { img.classList.remove('wait'); if (end) stick(); };
           img.src = u;
@@ -145,7 +159,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
       progress.set(k, 0);
       draw();
       try {
-        const r = await invoke('chat_file', { conn, room: id, id: m.id, idx: i, action });
+        const r = await call('chat_file', { conn, room: id, id: m.id, idx: i, action });
         if (action === 'save' && r) ChatHost.toast(`저장했습니다: ${base(r)}`);
       } catch (e) { ChatHost.toast(errText(e)); }
       progress.delete(k);
@@ -167,17 +181,17 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   function lookAt(m, f, i) {
     const img = h('img', { src: pictures.get(`${m.id}/${i}`), alt: f.name, style: 'max-width:100%;max-height:70vh;border-radius:8px;display:block;margin:0 auto' });
     ChatHost.dialog(f.name, img, { ok: '저장', wide: true, onok: async () => {
-      try { await invoke('chat_file', { conn, room: id, id: m.id, idx: i, action: 'save' }); ChatHost.toast('저장했습니다'); } catch (e) { ChatHost.toast(errText(e)); }
+      try { await call('chat_file', { conn, room: id, id: m.id, idx: i, action: 'save' }); ChatHost.toast('저장했습니다'); } catch (e) { ChatHost.toast(errText(e)); }
     } });
   }
 
   const answer = (m) => {
-    ref = { id: m.id, name: m.from_name, text: brief(m).slice(0, 140) };
+    ref = { id: m.id, name: writer(room, m), text: brief(m).slice(0, 140) };
     drawRef();
     ta.focus();
   };
   const remove = (m) => ChatHost.dialog('메시지 삭제', h('p', {}, '모든 사람의 대화에서 지웁니다. 되돌릴 수 없습니다.'), { ok: '삭제', danger: true, onok: () =>
-    invoke('chat_delete', { conn, room: id, id: m.id }).catch((e) => ChatHost.toast(errText(e))) });
+    call('chat_delete', { conn, room: id, id: m.id }).catch((e) => ChatHost.toast(errText(e))) });
   const copy = (m) => navigator.clipboard.writeText(m.text).then(() => ChatHost.toast('복사했습니다'), () => ChatHost.toast('복사하지 못했습니다'));
   const actions = (m) => [
     ['reply', '답장', () => answer(m)],
@@ -197,8 +211,8 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
         ];
     const meta = m.failed ? h('span', { class: 'er' }, '보내지 못함') : m.pending ? '보내는 중…' : [!m.deleted && unread > 0 && h('b', { title: `${unread}명이 아직 읽지 않았습니다` }, unread), tail && clock(m.ts)];
     const e = h('div', { class: `line${me ? ' me' : ''}${first ? ' first' : ''}`, 'data-id': m.id },
-      !me && h('div', { class: 'face' }, first && avatar(m.from_name)),
-      h('div', { class: 'stack' }, !me && first && room.kind === 'group' && h('div', { class: 'name cut' }, m.from_name), body,
+      !me && h('div', { class: 'face' }, first && avatar(writer(room, m))),
+      h('div', { class: 'stack' }, !me && first && room.kind === 'group' && h('div', { class: 'name cut' }, writer(room, m)), body,
         m.failed && h('div', { class: 'retry' }, h('span', { class: 'er' }, m.error), ' ', h('a', { onclick: () => send(m) }, '다시 보내기'), ' · ', h('a', { onclick: () => { pending = pending.filter((x) => x !== m); draw(); } }, '지우기'))),
       h('div', { class: 'meta' }, meta),
       normal && !ChatHost.touch && h('div', { class: 'acts' }, actions(m).map(([i, t, f]) => h('button', { type: 'button', title: t, 'aria-label': t, onclick: f }, ic(i, 14)))));
@@ -260,7 +274,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     m.failed = false;
     draw();
     try {
-      await invoke('chat_send', { msg: { conn, room: id, id: m.id, text: m.text, files: m.refs, reply: m.reply } });
+      await call('chat_send', { msg: { conn, room: id, id: m.id, text: m.text, files: m.refs, reply: m.reply } });
       pending = pending.filter((x) => x !== m);
       await reload();
     } catch (e) {
@@ -289,7 +303,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   const take = (p) => { msgs = p.msgs; more = p.more; loaded = loaded || p.loaded; pending = pending.filter((x) => !msgs.some((y) => y.id === x.id)); };
   async function reload() {
     const had = msgs[msgs.length - 1]?.seq || 0;
-    take(await invoke('chat_messages', { conn, room: id }));
+    take(await call('chat_messages', { conn, room: id }));
     // Who has just written is no longer typing.
     for (const m of msgs) if (m.seq > had && typing.has(m.from)) { clearTimeout(typing.get(m.from)); typing.delete(m.from); drawTyping(); }
   }
@@ -297,7 +311,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   async function older() {
     if (loading || !more || !usable()) return;
     loading = true;
-    try { take(await invoke('chat_older', { conn, room: id })); draw(); } catch (e) { ChatHost.toast(errText(e)); }
+    try { take(await call('chat_older', { conn, room: id })); draw(); } catch (e) { ChatHost.toast(errText(e)); }
     loading = false;
   }
 
@@ -306,7 +320,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     const last = msgs[msgs.length - 1]?.seq || 0;
     if (!room || !onScreen() || !atEnd() || !usable() || last <= Math.max(room.read, sentRead)) return;
     sentRead = last;
-    invoke('chat_read', { conn, room: id, seq: last }).catch(() => { sentRead = 0; });
+    call('chat_read', { conn, room: id, seq: last }).catch(() => { sentRead = 0; });
   }
   const look = () => { ChatHost.viewing(onScreen() ? conn : '', onScreen() ? id : ''); markRead(); };
 
@@ -334,7 +348,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     markRead();
   }
   async function open() {
-    try { take(await invoke('chat_open', { conn, room: id })); loaded = true; error = ''; } catch (e) {
+    try { take(await call('chat_open', { conn, room: id })); loaded = true; error = ''; } catch (e) {
       // Offline: what is on this device.
       try { await reload(); } catch { /* the room is gone */ }
       if (!loaded) error = errText(e);
@@ -396,10 +410,11 @@ function peoplePicker(list, sel, onchange) {
   const draw = () => {
     const s = q.value.trim().toLowerCase();
     const shown = list.filter((p) => !s || `${p.name} ${p.username}`.toLowerCase().includes(s));
-    put(box, shown.length ? shown.map((p) => {
+    // Hundreds of people are found by typing, not by scrolling.
+    put(box, shown.length ? shown.slice(0, 100).map((p) => {
       const cb = h('input', { type: 'checkbox', checked: sel.has(p.account), onchange: () => { cb.checked ? sel.add(p.account) : sel.delete(p.account); onchange?.(); } });
-      return h('label', { class: 'row' }, cb, avatar(p.name, p.state, 'sm'), h('span', { class: 'cut' }, p.name), p.username && h('span', { class: 'mu cut' }, `@${p.username}`));
-    }) : h('div', { class: 'mu none' }, '찾는 사람이 없습니다'));
+      return h('label', { class: 'row' }, cb, avatar(p.name, p.state, 'sm'), h('span', { class: 'cut' }, p.name), p.username && h('span', { class: 'mu cut' }, `@${p.username}`), p.lan && h('span', { class: 'tag lan' }, 'LAN'));
+    }) : h('div', { class: 'mu none' }, '찾는 사람이 없습니다'), shown.length > 100 && h('div', { class: 'mu none' }, `${shown.length - 100}명 더 있습니다. 이름으로 검색하세요`));
   };
   draw();
   return h('div', { class: 'picker' }, q, box);
@@ -408,7 +423,8 @@ function peoplePicker(list, sel, onchange) {
 /** Asks for people and opens a room with them. */
 function newChat(open, { conn, members = [], name = '' } = {}) {
   const usable = Chat.usable().filter((c) => c.online);
-  if (!usable.length) return ChatHost.toast(Chat.status.length ? '채팅을 쓸 수 있는 서버에 연결되어 있지 않습니다' : '채팅을 하려면 릴레이 서버에 연결하세요');
+  const near = ChatHost.lan ? ChatHost.contacts(LAN).map((c) => ({ ...c, lan: true })) : [];
+  if (!usable.length && !near.length) return ChatHost.toast(Chat.status.length ? '채팅을 쓸 수 있는 서버에 연결되어 있지 않습니다' : '채팅할 사람이 없습니다. 릴레이 서버에 연결하거나 같은 네트워크에서 상대가 앱을 켜야 합니다');
   let cur = usable.find((c) => c.id === conn) || usable[0];
   const sel = new Set(members);
   const nameEl = h('input', { value: name, maxlength: 80, placeholder: '비워 두면 참여자 이름으로 표시' });
@@ -418,22 +434,64 @@ function newChat(open, { conn, members = [], name = '' } = {}) {
   const draw = () => {
     put(body,
       usable.length > 1 && h('label', { class: 'f' }, '서버', h('select', { onchange: (e) => { cur = usable[e.target.selectedIndex]; sel.clear(); draw(); } }, usable.map((c) => h('option', { selected: c === cur }, c.label)))),
-      nameRow, peoplePicker(ChatHost.contacts(cur.id).filter((c) => !c.me), sel, sync),
-      h('button', { type: 'button', class: 'link self', onclick: async () => { await close(); start([]); } }, '나와의 채팅 열기'));
+      nameRow, peoplePicker([...(cur ? ChatHost.contacts(cur.id).filter((c) => !c.me) : []), ...near], sel, sync),
+      cur && h('button', { type: 'button', class: 'link self', onclick: async () => { await close(); start([]); } }, '나와의 채팅 열기'));
     sync();
   };
   const start = async (list) => {
-    try { open(cur.id, await invoke('chat_create', { conn: cur.id, members: list, name: list.length > 1 ? nameEl.value.trim() : '', direct: list.length < 2 && !name })); } catch (e) { ChatHost.toast(errText(e)); }
+    const lan = list.find((a) => near.some((n) => n.account === a));
+    const c = lan ? LAN : cur.id;
+    try { open(c, await call('chat_create', { conn: c, members: list, name: list.length > 1 ? nameEl.value.trim() : '', direct: list.length < 2 && !name })); } catch (e) { ChatHost.toast(errText(e)); }
   };
   draw();
   const close = ChatHost.dialog('새 채팅', body, { ok: '채팅 시작', onok: () => {
     if (!sel.size) { ChatHost.toast('대화할 사람을 고르세요'); return false; }
+    if (sel.size > 1 && [...sel].some((a) => near.some((n) => n.account === a))) { ChatHost.toast('LAN 표시가 있는 사람과는 1:1 채팅만 할 수 있습니다'); return false; }
     start([...sel]);
   } });
 }
 
 async function directChat(conn, account, open) {
-  try { open(conn, await invoke('chat_create', { conn, members: [account], name: '', direct: true })); } catch (e) { ChatHost.toast(errText(e)); }
+  try { open(conn, await call('chat_create', { conn, members: [account], name: '', direct: true })); } catch (e) { ChatHost.toast(errText(e)); }
+}
+
+/** What can be done with a room: [icon, label, action, class] or null for a line. */
+function roomMenu(r, { pop } = {}) {
+  const at = { conn: r.conn, room: r.id };
+  const run = (p) => p.catch((e) => ChatHost.toast(errText(e)));
+  const shared = r.kind === 'group';
+  const rename = () => {
+    const i = h('input', { value: r.name, maxlength: 80, placeholder: shared ? '참여자 이름으로 표시' : memberName(others(r)[0] || r.members[0]) });
+    ChatHost.dialog('채팅방 이름 설정', h('div', { class: 'form' }, i, h('p', { class: 'mu' }, shared ? '참여자 모두에게 바뀐 이름이 보입니다.' : '나에게만 보이는 이름입니다. 비우면 원래 이름으로 돌아갑니다.')), { ok: '저장', onok: () => { run(call(shared ? 'chat_rename' : 'chat_alias', { ...at, name: i.value })); } });
+    i.focus();
+  };
+  const leave = () => ChatHost.dialog('채팅방 나가기', h('p', {}, '참여자에서 빠지고, 이 채팅방의 대화를 더 볼 수 없습니다. 다른 사람의 초대로만 다시 들어올 수 있습니다.'), { ok: '나가기', danger: true, onok: () => { run(call('chat_leave', at)); } });
+  const remove = () => {
+    const radio = (v, label, small, on) => h('label', { class: 'check' }, h('input', { type: 'radio', name: 'where', value: v, checked: on }), h('span', {}, label, h('small', {}, small)));
+    const body = h('div', { class: 'form' }, r.conn === LAN ? h('p', {}, '이 컴퓨터에 저장된 대화를 지웁니다. 되돌릴 수 없습니다.')
+      : [radio('here', '이 기기에서만', '내 다른 기기에는 대화가 남습니다', true), radio('all', '내 모든 기기에서', '이 계정에 연결된 기기 전부에서 지웁니다. 되돌릴 수 없습니다')],
+    h('p', { class: 'mu' }, '상대방의 대화는 지워지지 않습니다. 새 메시지가 오면 채팅방이 다시 나타납니다.'));
+    ChatHost.dialog('채팅방 삭제하기', body, { ok: '삭제', danger: true, onok: () => { run(call('chat_clear', { ...at, everywhere: body.querySelector('input:checked')?.value === 'all' })); } });
+  };
+  return [
+    pop && ['pop', '새 창에서 열기', pop],
+    r.unread > 0 && ['check', '읽음 처리', () => run(call('chat_read', { ...at, seq: r.rev }))],
+    [r.muted ? 'bell' : 'mute', r.muted ? '알림 켜기' : '알림 끄기', () => run(call('chat_mute', { ...at, on: !r.muted }))],
+    null,
+    ['pen', '채팅방 이름 설정', rename],
+    null,
+    shared && ['exit', '채팅방 나가기', leave, 'danger'],
+    ['trash', '채팅방 삭제하기', remove, 'danger'],
+  ].filter((x) => x || x === null);
+}
+
+/** Changes what the account is called in chats and lists. */
+function accountName(conn, now) {
+  const i = h('input', { value: now || '', maxlength: 64, placeholder: '기기 이름에서 자동으로 정함' });
+  ChatHost.dialog('계정 이름', h('div', { class: 'form' }, i, h('p', { class: 'mu' }, '채팅과 사용자 목록에서 모든 사람에게 보이는 이름입니다. 어느 기기를 쓰든 같습니다. 쪽지에는 지금처럼 기기 이름이 보입니다.')), { ok: '저장', onok: () => {
+    invoke('chat_account_name', { conn, name: i.value }).then(() => ChatHost.toast('계정 이름을 바꿨습니다'), (e) => ChatHost.toast(errText(e)));
+  } });
+  i.focus();
 }
 
 /** Members and settings of a room. */
@@ -443,24 +501,17 @@ function roomInfo(conn, id) {
   const run = (p) => p.catch((e) => ChatHost.toast(errText(e)));
   const known = ChatHost.contacts(conn);
   const act = (icon, label, f, cls = '') => h('button', { type: 'button', class: cls, onclick: async () => { await close(); f(); } }, ic(icon, 17), label);
-  const rename = () => {
-    const i = h('input', { value: r.name, maxlength: 80, placeholder: '채팅방 이름' });
-    ChatHost.dialog('채팅방 이름 바꾸기', i, { ok: '바꾸기', onok: () => { run(invoke('chat_rename', { conn, room: id, name: i.value })); } });
-    i.focus();
-  };
   const invite = () => {
     const sel = new Set();
     const list = known.filter((c) => !c.me && !r.members.some((m) => m.account === c.account));
     ChatHost.dialog('대화 상대 초대', h('div', { class: 'form' }, h('p', { class: 'mu' }, '초대한 사람은 이전 대화도 모두 볼 수 있습니다.'), peoplePicker(list, sel)), { ok: '초대', onok: () => {
       if (!sel.size) return false;
-      run(invoke('chat_invite', { conn, room: id, members: [...sel] }));
+      run(call('chat_invite', { conn, room: id, members: [...sel] }));
     } });
   };
-  const leave = () => ChatHost.dialog('채팅방 나가기', h('p', {}, '나가면 이 채팅방의 대화를 더 볼 수 없습니다. 다른 사람의 초대로만 다시 들어올 수 있습니다.'), { ok: '나가기', danger: true, onok: () => { run(invoke('chat_leave', { conn, room: id })); } });
   const close = ChatHost.dialog(roomTitle(r), h('div', { class: 'info' },
     h('div', { class: 'menu' },
-      act(r.muted ? 'bell' : 'mute', r.muted ? '알림 켜기' : '알림 끄기', () => run(invoke('chat_mute', { conn, room: id, on: !r.muted }))),
-      r.kind === 'group' && [act('invite', '대화 상대 초대', invite), act('pen', '이름 바꾸기', rename), act('exit', '채팅방 나가기', leave, 'danger')]),
+      r.kind === 'group' && act('invite', '대화 상대 초대', invite), roomMenu(r).filter(Boolean).map(([i, t, f, c]) => act(i, t, f, c))),
     h('div', { class: 'sec' }, `참여자 ${r.members.length}명`),
     h('div', { class: 'picklist' }, r.members.map((m) => h('div', { class: 'row' }, avatar(memberName(m), known.find((c) => c.account === m.account)?.state || (m.account === r.me ? 'online' : 'off'), 'sm'),
       h('span', { class: 'cut' }, memberName(m)), m.account === r.me ? h('span', { class: 'mu' }, '나') : m.username && h('span', { class: 'mu cut' }, `@${m.username}`))))), {});

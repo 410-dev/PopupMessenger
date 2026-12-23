@@ -164,7 +164,7 @@ pub fn incoming(app: &AppHandle, conn: &str, room: &str, title: &str, m: &Msg) {
 
 pub fn unread_changed(app: &AppHandle) {
     static LAST: AtomicI64 = AtomicI64::new(-1);
-    let n = crate::chat::unread(app);
+    let n = crate::chat::unread(app) + crate::lan_chat::unread(app);
     if LAST.swap(n, Ordering::Relaxed) != n {
         tray::refresh(app);
     }

@@ -344,6 +344,7 @@ function drawMain() {
 // ---------- people
 const opened = new Set();
 let allMine = false;
+let peopleMax = 100; // drawn at once
 const matches = (c, q) => !q || `${c.name} ${c.username} ${c.devices.map((d) => `${d.name} ${d.host}`).join(' ')}`.toLowerCase().includes(q.toLowerCase().replace(/^@/, ''));
 const deptMatches = (d, q) => !q || (d.name || '').toLowerCase().includes(q.toLowerCase()) || d.id.includes(q.toLowerCase());
 const isAddress = (q) => /^[^@\s]+.*@[^@\s]+:[^@\s]+$/.test(q);
@@ -430,7 +431,8 @@ function peopleTab() {
       }), more > 0 && !q && h('button', { type: 'button', class: 'link', onclick: () => { allMine = !allMine; drawMain(); } }, allMine ? '접기' : `${more}대 더 보기`)],
       recent.length > 0 && [h('div', { class: 'sec' }, '최근 연락'), recent.map(([c, sub]) => personRow(c, sub))],
       depts.length > 0 && [h('div', { class: 'sec' }, '부서'), depts.map(deptRow)],
-      people.length > 0 && [h('div', { class: 'sec' }, q ? '검색 결과' : '사용자', h('span', {}, q ? people.length : `${online}명 접속 중 · 전체 ${people.length}명`)), people.map((c) => personRow(c))],
+      people.length > 0 && [h('div', { class: 'sec' }, q ? '검색 결과' : '사용자', h('span', {}, q ? people.length : `${online}명 접속 중 · 전체 ${people.length}명`)), people.slice(0, peopleMax).map((c) => personRow(c)),
+        people.length > peopleMax && h('button', { type: 'button', class: 'link', onclick: () => { peopleMax += 100; drawMain(); } }, `${people.length - peopleMax}명 더 있습니다 · 더 보기`)],
       !q && !people.length && !mine.length && blank('users', '아직 연락처가 없습니다', conns().some((c) => c.policy?.contacts === 'lookup') ? '이 서버는 찾은 사람만 보여 줍니다. 위에서 사용자 이름으로 찾아보세요.' : '이 서버에 가입한 사람이 여기에 나타납니다.'),
     ],
   };
@@ -440,12 +442,12 @@ const deptRow = (d) => plainRow('users', d.name || d.id, `${d.members ? `${d.mem
 // ---------- chats
 function chatTab() {
   const q = S.search.chat.trim().toLowerCase();
-  const rooms = Chat.rooms.filter((r) => !q || `${roomTitle(r)} ${r.members.map((m) => `${m.name} ${m.username}`).join(' ')}`.toLowerCase().includes(q));
+  const rooms = Chat.listed().filter((r) => !q || `${roomTitle(r)} ${r.members.map((m) => `${m.name} ${m.username}`).join(' ')}`.toLowerCase().includes(q));
   const usable = Chat.usable().length > 0;
   return {
-    head: Chat.rooms.length > 0 && searchBox('chat', '채팅방 검색'),
+    head: Chat.listed().length > 0 && searchBox('chat', '채팅방 검색'),
     fab: usable && ['plus', '새 채팅', () => newChat(openRoom)],
-    body: rooms.length ? rooms.map((r) => roomRow(r, { onclick: () => openRoom(r.conn, r.id) })) : q ? h('div', { class: 'none mu' }, '찾는 채팅방이 없습니다')
+    body: rooms.length ? rooms.map((r) => { const e = roomRow(r, { onclick: () => openRoom(r.conn, r.id) }); longPress(e, () => menuSheet(roomTitle(r), roomMenu(r))); return e; }) : q ? h('div', { class: 'none mu' }, '찾는 채팅방이 없습니다')
       : usable ? blank('chat', '대화를 시작해 보세요', '채팅은 서버에 저장되어 내 모든 기기에서 이어집니다.')
         : conns().some((c) => c.state === 'online') ? blank('server', '이 서버에서는 채팅을 쓸 수 없습니다', '관리자가 채팅을 꺼 두었거나, 서버를 업데이트해야 합니다.') : blank('server', '서버에 연결하는 중입니다'),
   };
@@ -463,7 +465,8 @@ async function openRoom(conn, id, files = [], text = '') {
   if (!Chat.room(conn, id)) return toast('없는 채팅방입니다');
   if (text) drafts.set(`${conn}/${id}`, text);
   const view = chatRoom(conn, id, { left: iconBtn('back', '뒤로', () => popLayer(), { px: 24 }) });
-  const mine = { view };
+  // Opened again after having been deleted: stays until used.
+  const mine = { view, fresh: !!Chat.room(conn, id).hidden };
   mine.layer = pushLayer(h('div', { class: 'layer' }, view.el), { onClose: () => { view.close(); if (shown === mine) shown = null; } });
   shown = mine;
   view.focus();
@@ -781,7 +784,7 @@ function openPicker(current, done, title = '받는 사람') {
       searchRows(q, (t) => { add(t); draw(); }),
       groups.length + depts.length > 0 && [h('div', { class: 'sec' }, '그룹과 부서'), groups.map((g) => row(g.members, h('div', { class: 'avatar plain' }, ic('group', 19)), h('b', { class: 'cut' }, g.name), `그룹 · ${g.members.length}명`)),
         depts.map((d) => row(inDept(d), h('div', { class: 'avatar plain' }, ic('users', 19)), h('b', { class: 'cut' }, d.name || d.id), `부서${d.members ? ` · ${d.members}명` : ''}`))],
-      people.length > 0 && [h('div', { class: 'sec' }, '사용자'), people.map((c) => {
+      people.length > 0 && [h('div', { class: 'sec' }, '사용자'), people.length > 100 && h('div', { class: 'none mu' }, `${people.length}명 중 100명입니다. 이름으로 검색하세요`), people.slice(0, 100).map((c) => {
         const key = `${c.conn}|${c.account}`;
         const open = opened.has(key);
         return [row([dest(c)], avatar(c.name, c.state), [h('b', { class: 'cut' }, c.name), handle(c.username), connTag(c.conn)], STATE[c.state] + (c.devices.length > 1 ? ` · 기기 ${c.devices.length}대` : ''),
@@ -822,7 +825,7 @@ async function takeLaunch() {
 function shareTo(files, text) {
   let sent = false;
   const what = files.length ? files.length === 1 ? files[0].name : `${files[0].name} 외 ${files.length - 1}개` : text;
-  const rooms = Chat.rooms.filter((r) => Chat.conn(r.conn)?.chat);
+  const rooms = Chat.listed().filter((r) => Chat.conn(r.conn)?.chat);
   const el = page('보낼 곳', null);
   const go = (f) => async () => { sent = true; await closeLayer(L); f(); };
   const refs = files.map((f) => ({ ref: f.token, name: f.name, size: f.size }));
@@ -857,6 +860,7 @@ function connCard(r) {
     h('div', { style: 'display:flex;align-items:center;gap:10px' }, dot({ online: 'online', pending: 'dnd', connecting: 'hold', paused: 'hold' }[r.state] || 'off'), h('h2', { class: 'cut', style: 'flex:1' }, r.label), h('span', { class: 'mu small' }, CONN[r.state] || r.state)),
     r.message && h('div', { class: 'warn' }, r.message),
     kv([['서버', `${r.server_name || '-'} · ${r.url}`], r.username && ['계정', `@${r.username}`], ['암호화', { plain: '없음', tls: 'TLS', e2ee: '종단간 암호화' }[pol.encryption] || '-']]),
+    r.state === 'online' && h('div', { style: 'display:flex;align-items:center;gap:10px' }, h('div', { style: 'flex:1;min-width:0' }, h('div', { class: 'mu small' }, '계정 이름 (채팅과 사용자 목록)'), h('b', { class: 'cut', style: 'display:block' }, r.display || r.username || '-')), btn('바꾸기', () => accountName(r.id, r.display), 'small')),
     r.hold != null && [h('div', { class: 'mu small' }, '꺼져 있을 때 온 쪽지'), seg([['allow', '받기'], ['device_off', '이 기기 끄기'], ['all_off', '모두 끄기']], r.hold, (mode) => invoke('hold', { conn: r.id, mode }).catch((e) => toast(errText(e)))), h('div', { class: 'mu small' }, HOLD_NOTE[r.hold])],
     h('details', {}, h('summary', { class: 'mu small' }, '자세히'), kv([
       ['조직', r.tenancy ? `${r.tenancy_name || r.tenancy} (${r.tenancy})` : '확인 전'], r.address && ['내 주소', h('span', { class: 'mono' }, r.address)],
@@ -962,7 +966,9 @@ async function reloadChats() {
   do {
     again = false;
     await Chat.load();
-    if (shown && Chat.status.length && !Chat.room(shown.view.conn, shown.view.id)) { await closeLayer(shown.layer); toast('나간 채팅방입니다'); }
+    const now = shown && Chat.room(shown.view.conn, shown.view.id);
+    if (shown && Chat.status.length && (!now || (now.hidden && !shown.fresh))) await closeLayer(shown.layer);
+    else if (now && !now.hidden) shown.fresh = false;
     await shown?.view.refresh();
     redraw();
   } while (again);

@@ -7,7 +7,8 @@ import { audit, launch, root } from './lib.mjs';
 
 const out = path.resolve(process.argv[2] || 'ui-shots');
 fs.mkdirSync(out, { recursive: true });
-const MAIN = [[940, 660], [700, 520], [360, 420]];
+// As it opens the first time, wide, and as small as it gets.
+const MAIN = [[440, 780], [940, 660], [360, 420]];
 const tab = (t) => ({ v: 'main', tab: t });
 const click = (sel) => (p) => p.click(sel);
 const room = async (p) => { await p.click('.roomrow'); await p.waitForSelector('.line'); await p.waitForTimeout(150); };
@@ -28,6 +29,12 @@ const CASES = [
   ['chat-room-e2ee', tab('chat'), [[940, 660]], async (p) => { await room(p); await p.hover('.line.me >> nth=0'); }, { e2ee: true }],
   ['chat-write', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.click('.write .round >> nth=0'); await p.fill('.write textarea', '여러 줄\n입력\n확인'); await p.hover('.line.first:not(.me) >> nth=-1'); await p.click('.line:hover .acts button >> nth=0'); }],
   ['chat-failed', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.fill('.write textarea', '안 가는 메시지'); await p.keyboard.press('Enter'); await p.waitForSelector('.retry'); }, { sendfail: true }],
+  ['chat-menu', tab('chat'), [[440, 780], [360, 420]], async (p) => { await p.click('.roomrow >> nth=0', { button: 'right' }); await p.waitForSelector('.float'); }],
+  ['chat-delete', tab('chat'), [[440, 780]], async (p) => { await p.click('.roomrow >> nth=0', { button: 'right' }); await p.click('text=채팅방 삭제하기'); }],
+  ['chat-rename', tab('chat'), [[440, 780]], async (p) => { await p.click('text=최수진', { button: 'right' }); await p.click('text=채팅방 이름 설정'); }],
+  ['chat-lan', tab('chat'), [[440, 780], [940, 660]], async (p) => { await p.click('.roomrow:has(.tag.lan)'); await p.waitForSelector('.line'); }],
+  ['people-crowd', tab('people'), [[440, 780]], async (p) => { const n = await p.locator('.list .row').count(); if (n > 140) throw new Error(`${n} rows drawn`); }, { crowd: 1500 }],
+  ['people-plain', tab('people'), [[440, 780]], null, { settings: { show_mine: false, show_recent: false, people_order: 'hide_lan', people_max: 10 }, crowd: 30 }],
   ['chat-new', tab('chat'), MAIN, async (p) => { await p.click('[aria-label="새 채팅"]'); await p.click('.picklist .row >> nth=0'); await p.click('.picklist .row >> nth=1'); }],
   ['chat-info', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.click('[aria-label="채팅방 정보"]'); }],
   ['chat-norelay', tab('chat'), [[940, 660], [360, 420]], null, { norelay: true }],
@@ -48,7 +55,7 @@ const CASES = [
   ['pick', { v: 'pick', files: ['/tmp/a.txt', '/tmp/b.txt'] }, [[400, 560]], click('.row >> nth=3')],
   ['recv', { v: 'recv', id: 'x', from: '김철수', count: 4, total: 9e7 }, [[360, 180]]],
   ['settings', { v: 'settings' }, [[720, 600], [420, 420]]],
-  ...['알림과 실행', '파일', '네트워크', '릴레이 서버'].map((t, i) => [`settings-${i + 1}`, { v: 'settings' }, [[720, 600]], click(`[title="${t}"]`), { keys: true }]),
+  ...['모양', '알림과 실행', '파일', '네트워크', '릴레이 서버'].map((t, i) => [`settings-${i + 1}`, { v: 'settings' }, [[720, 600]], click(`[title="${t}"]`), { keys: true }]),
   ['setup-1', { v: 'relaysetup' }, [[480, 600]]],
   ['setup-2', { v: 'relaysetup' }, [[480, 600]], (p) => step(p, 1), { selfsigned: true }],
   ['setup-3', { v: 'relaysetup' }, [[480, 600]], (p) => step(p, 2)],

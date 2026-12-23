@@ -11,8 +11,8 @@ const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 const INBOX_CAP: usize = 1000;
 /// Peers heard from within this window count as present on the network.
 pub const RECENT: Duration = Duration::from_secs(95);
-/// Protocol version sent in `Meta.ver`. 3: group info in message headers.
-pub const PROTO_VER: u32 = 3;
+/// Protocol version sent in `Meta.ver`. 3: group info in message headers. 4: LAN chats.
+pub const PROTO_VER: u32 = 4;
 /// Upper bound on group members kept from a received header.
 pub const MAX_GROUP_MEMBERS: usize = 1000;
 
@@ -92,6 +92,18 @@ pub struct Settings {
     pub split_folders: bool,
     /// What double-clicking someone in the main window does: "note" or "chat".
     pub dblclick: String,
+    /// Appearance. The tab the main window opens on: "people", "chat", "notes" or "groups".
+    pub start_tab: String,
+    /// Sections above the list of people, and how many recent ones.
+    pub show_mine: bool,
+    pub show_recent: bool,
+    pub recent_max: u32,
+    /// "lan" or "relay" (those first), "hide_lan" or "hide_relay".
+    pub people_order: String,
+    /// People drawn at once; more on request.
+    pub people_max: u32,
+    /// Last size of the main window.
+    pub main_size: Option<(f64, f64)>,
 }
 
 /// Presence. `Offline` hides this user from everyone's lists; `Dnd` still
@@ -138,6 +150,13 @@ impl Default for Settings {
             auto_online: true,
             split_folders: true,
             dblclick: "note".into(),
+            start_tab: "people".into(),
+            show_mine: true,
+            show_recent: true,
+            recent_max: 5,
+            people_order: "lan".into(),
+            people_max: 100,
+            main_size: None,
         }
     }
 }

@@ -633,6 +633,9 @@ pub fn run() {
             chat::chat_send,
             chat::chat_file,
             chat::chat_picture,
+            chat::chat_alias,
+            chat::chat_clear,
+            chat::chat_account_name,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PopupMessenger");

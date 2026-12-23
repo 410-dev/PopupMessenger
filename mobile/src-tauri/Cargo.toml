@@ -1,6 +1,6 @@
 [package]
 name = "popup-messenger-mobile"
-version = "0.3.0"
+version = "0.3.1"
 description = "PopupMessenger for Android and iOS (relay only)"
 edition = "2021"
 

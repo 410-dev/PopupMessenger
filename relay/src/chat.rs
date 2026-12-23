@@ -54,8 +54,8 @@ pub fn blob_dir(dir: &Path, id: &str) -> PathBuf {
 
 /// Handles a chat request on a control connection; `None` if `t` is not one.
 pub fn request(tn: &Tenant, me: &str, device: &str, t: &str, req: &Value) -> Option<R<Value>> {
-    const ALL: [&str; 14] = [
-        "rooms", "room_create", "room_invite", "room_leave", "room_rename", "room_mute", "chat_history", "chat_send",
+    const ALL: [&str; 16] = [
+        "rooms", "room_create", "room_invite", "room_leave", "room_rename", "room_mute", "room_alias", "room_clear", "chat_history", "chat_send",
         "chat_read", "chat_typing", "chat_delete", "chat_keys", "chat_missing", "chat_key_put",
     ];
     if t != "chat_key_drop" && !ALL.contains(&t) {
@@ -71,6 +71,8 @@ pub fn request(tn: &Tenant, me: &str, device: &str, t: &str, req: &Value) -> Opt
         "room_leave" => leave(tn, me, req),
         "room_rename" => rename(tn, me, req),
         "room_mute" => mute(tn, me, req),
+        "room_alias" => alias(tn, me, req),
+        "room_clear" => clear(tn, me, req),
         "chat_history" => history(tn, me, req),
         "chat_send" => send(tn, me, device, req),
         "chat_read" => read(tn, me, req),
@@ -102,8 +104,7 @@ fn member_ids(c: &Connection, room: &str) -> Vec<String> {
 }
 
 fn name_of(c: &Connection, account: &str) -> String {
-    c.query_row("SELECT CASE name WHEN '' THEN COALESCE(username, id) ELSE name END FROM accounts WHERE id = ?1", [account], |r| r.get(0))
-        .unwrap_or_default()
+    store::display_name(c, account)
 }
 
 const MSG_COLS: &str = "id, seq, rev, kind, from_account, from_device, from_name, body, files, files_gone, created, deleted";
@@ -132,18 +133,21 @@ fn view(c: &Connection, room: &str, viewer: &str) -> Option<Value> {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
         })
         .ok()?;
-    let (read, muted): (i64, bool) = c
-        .query_row("SELECT read, muted FROM room_members WHERE room = ?1 AND account = ?2", [room, viewer], |r| Ok((r.get(0)?, r.get(1)?)))
+    let (read, muted, cleared, alias): (i64, bool, i64, String) = c
+        .query_row("SELECT read, muted, cleared, alias FROM room_members WHERE room = ?1 AND account = ?2", [room, viewer], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
         .ok()?;
     let members: Vec<Value> = c
         .prepare_cached(
-            "SELECT m.account, a.username, a.name, m.read FROM room_members m JOIN accounts a ON a.id = m.account
+            "SELECT m.account, a.username, m.read FROM room_members m JOIN accounts a ON a.id = m.account
              WHERE m.room = ?1 ORDER BY m.joined, m.account",
         )
         .and_then(|mut st| {
             st.query_map([room], |r| {
-                Ok(json!({ "account": r.get::<_, String>(0)?, "username": r.get::<_, Option<String>>(1)?,
-                           "name": r.get::<_, String>(2)?, "read": r.get::<_, i64>(3)? }))
+                let account: String = r.get(0)?;
+                let name = name_of(c, &account);
+                Ok(json!({ "account": account, "username": r.get::<_, Option<String>>(1)?, "name": name, "read": r.get::<_, i64>(2)? }))
             })?
             .collect()
         })
@@ -156,7 +160,7 @@ fn view(c: &Connection, room: &str, viewer: &str) -> Option<Value> {
         )
         .unwrap_or(0);
     let mut last = c
-        .query_row(&format!("SELECT {MSG_COLS} FROM chat WHERE room = ?1 ORDER BY seq DESC LIMIT 1"), [room], msg_row)
+        .query_row(&format!("SELECT {MSG_COLS} FROM chat WHERE room = ?1 AND seq > ?2 ORDER BY seq DESC LIMIT 1"), params![room, cleared], msg_row)
         .optional()
         .ok()
         .flatten()
@@ -166,7 +170,8 @@ fn view(c: &Connection, room: &str, viewer: &str) -> Option<Value> {
         last["long"] = json!(true);
     }
     Some(json!({
-        "id": room, "kind": kind, "name": serde_json::from_str::<Value>(&name).unwrap_or(json!("")), "members": members,
+        "id": room, "kind": kind, "name": serde_json::from_str::<Value>(&name).unwrap_or(json!("")),
+        "alias": serde_json::from_str::<Value>(&alias).unwrap_or(json!("")), "cleared": cleared, "members": members,
         "rev": rev, "read": read, "unread": unread, "muted": muted, "epoch": epoch, "rekey": rekey, "last": last,
         "created": created, "created_by": by,
     }))
@@ -453,6 +458,55 @@ fn mute(tn: &Tenant, me: &str, req: &Value) -> R<Value> {
     Ok(json!({ "t": "ok" }))
 }
 
+/// What only this account calls the room (its devices all do).
+fn alias(tn: &Tenant, me: &str, req: &Value) -> R<Value> {
+    let room = str_of(req, "room");
+    let name = room_name(tn, &req["name"])?;
+    let v = {
+        let c = tn.db();
+        need_member(&c, room, me)?;
+        c.execute("UPDATE room_members SET alias = ?1 WHERE room = ?2 AND account = ?3", [&name, room, me]).map_err(db_err)?;
+        view(&c, room, me)
+    };
+    tell(tn, &[me.to_string()], &json!({ "t": "event", "e": "room", "room": v }), "");
+    Ok(json!({ "t": "ok" }))
+}
+
+/// Deletes the conversation so far for this account, on all its devices; the others keep
+/// it. The account stays a member, so the room comes back with the next message.
+fn clear(tn: &Tenant, me: &str, req: &Value) -> R<Value> {
+    let room = str_of(req, "room");
+    let (members, upto) = {
+        let c = tn.db();
+        need_member(&c, room, me)?;
+        c.execute(
+            "UPDATE room_members SET cleared = (SELECT rev FROM rooms WHERE id = ?1), read = (SELECT rev FROM rooms WHERE id = ?1) WHERE room = ?1 AND account = ?2",
+            [room, me],
+        )
+        .map_err(db_err)?;
+        let upto: i64 = c
+            .query_row("SELECT cleared FROM room_members WHERE room = ?1 AND account = ?2", [room, me], |r| r.get(0))
+            .map_err(db_err)?;
+        drop_cleared(tn, &c, room);
+        (member_ids(&c, room), upto)
+    };
+    tell(tn, &[me.to_string()], &json!({ "t": "event", "e": "room_cleared", "room": room, "upto": upto }), "");
+    tell(tn, &members, &json!({ "t": "event", "e": "chat_read", "room": room, "account": me, "read": upto }), "");
+    Ok(json!({ "t": "ok" }))
+}
+
+/// Messages that every member deleted are not kept for anyone.
+fn drop_cleared(tn: &Tenant, c: &Connection, room: &str) {
+    let gone: Vec<String> = c
+        .prepare_cached("SELECT id FROM chat WHERE room = ?1 AND seq <= (SELECT MIN(cleared) FROM room_members WHERE room = ?1)")
+        .and_then(|mut st| st.query_map([room], |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    for id in gone {
+        let _ = std::fs::remove_dir_all(blob_dir(&tn.dir, &id));
+        let _ = c.execute("DELETE FROM chat WHERE id = ?1", [id]);
+    }
+}
+
 /// `before`: the page of messages before that seq (newest page without it).
 /// `since`: everything that changed after that rev (new and deleted messages).
 fn history(tn: &Tenant, me: &str, req: &Value) -> R<Value> {
@@ -460,16 +514,19 @@ fn history(tn: &Tenant, me: &str, req: &Value) -> R<Value> {
     let limit = req["limit"].as_i64().unwrap_or(50).clamp(1, 200);
     let c = tn.db();
     need_member(&c, room, me)?;
+    let cleared: i64 = c
+        .query_row("SELECT cleared FROM room_members WHERE room = ?1 AND account = ?2", [room, me], |r| r.get(0))
+        .map_err(db_err)?;
     let since = req["since"].as_i64();
     let (sql, key) = match since {
-        Some(s) => (format!("SELECT {MSG_COLS} FROM chat WHERE room = ?1 AND rev > ?2 ORDER BY rev LIMIT ?3"), s),
+        Some(s) => (format!("SELECT {MSG_COLS} FROM chat WHERE room = ?1 AND rev > ?2 AND seq > ?4 ORDER BY rev LIMIT ?3"), s),
         None => (
-            format!("SELECT {MSG_COLS} FROM chat WHERE room = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3"),
+            format!("SELECT {MSG_COLS} FROM chat WHERE room = ?1 AND seq < ?2 AND seq > ?4 ORDER BY seq DESC LIMIT ?3"),
             req["before"].as_i64().unwrap_or(i64::MAX),
         ),
     };
     let mut st = c.prepare_cached(&sql).map_err(db_err)?;
-    let rows = st.query_map(params![room, key, limit + 1], msg_row).map_err(db_err)?;
+    let rows = st.query_map(params![room, key, limit + 1, cleared], msg_row).map_err(db_err)?;
     let mut list: Vec<Value> = Vec::new();
     let (mut more, mut bytes) = (false, 0);
     for m in rows.filter_map(Result::ok) {
@@ -544,6 +601,21 @@ fn delete(tn: &Tenant, me: &str, req: &Value) -> R<Value> {
     let _ = std::fs::remove_dir_all(blob_dir(&tn.dir, id));
     tell(tn, &members, &json!({ "t": "event", "e": "chat", "room": room, "msg": msg }), "");
     Ok(json!({ "t": "ok" }))
+}
+
+/// The person's own name, for everyone (empty: made from their devices' names again).
+pub fn set_display(tn: &Tenant, account: &str, name: &str) -> R<()> {
+    let name: String = name.trim().chars().take(64).collect();
+    let rooms: Vec<String> = {
+        let c = tn.db();
+        c.execute("UPDATE accounts SET display = ?1 WHERE id = ?2", [&name, account]).map_err(db_err)?;
+        c.prepare_cached("SELECT room FROM room_members WHERE account = ?1")
+            .and_then(|mut st| st.query_map([account], |r| r.get(0))?.collect())
+            .unwrap_or_default()
+    };
+    tn.contact_changed(account);
+    rooms.iter().for_each(|r| room_changed(tn, r));
+    Ok(())
 }
 
 // ---------------------------------------------------------------- keys (E2EE)
@@ -801,7 +873,7 @@ pub async fn fetch(tn: &Tenant, io: &mut Box<dyn Io>, me: &str, req: &Value) -> 
     let size = {
         let c = tn.db();
         c.query_row(
-            "SELECT c.files FROM chat c JOIN room_members m ON m.room = c.room AND m.account = ?2 WHERE c.id = ?1 AND c.files_gone = 0",
+            "SELECT c.files FROM chat c JOIN room_members m ON m.room = c.room AND m.account = ?2 WHERE c.id = ?1 AND c.files_gone = 0 AND c.seq > m.cleared",
             [&id, me],
             |r| r.get::<_, String>(0),
         )

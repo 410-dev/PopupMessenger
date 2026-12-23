@@ -1024,9 +1024,9 @@ async fn create_account(Scope { tn, admin: a, .. }: Scope, Json(n): Json<NewAcco
     {
         let db = tn.db();
         db.execute(
-            "INSERT INTO accounts (id, username, pass, name, state, max_devices, quota_mb, note, created, updated)
-             VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7, ?8, ?8)",
-            params![id, user, hash, name, n.max_devices, n.quota_mb, n.note, now],
+            "INSERT INTO accounts (id, username, pass, name, state, max_devices, quota_mb, note, created, updated, display)
+             VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7, ?8, ?8, ?9)",
+            params![id, user, hash, name, n.max_devices, n.quota_mb, n.note, now, n.name.trim()],
         )
         .map_err(|_| bad("이미 쓰이는 사용자 이름입니다"))?;
         store::audit(&db, &a.actor(), "account_create", &format!("{user} ({id})"));
@@ -1081,7 +1081,7 @@ async fn apply_account(tn: &Tenant, id: &str, k: &str, v: &Value) -> Result<Stri
                 .take(64)
                 .collect::<String>();
             db_set(
-                "UPDATE accounts SET name = ?1 WHERE id = ?2",
+                "UPDATE accounts SET name = ?1, display = ?1 WHERE id = ?2",
                 SV::Text(n.clone()),
             )?;
             Ok(format!("name={n}"))

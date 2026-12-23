@@ -16,10 +16,6 @@ const MAC = navigator.userAgent.includes('Mac');
 const SEND_KEY = MAC ? '⌘+Enter' : 'Ctrl+Enter';
 const isSendKey = (e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey);
 const close = () => win.close();
-const keep = {
-  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem(k, v); } catch { /* not kept */ } },
-};
 const on = (events, f) => events.split(' ').forEach((e) => listen(e, (x) => f(x.payload)));
 const findBox = (placeholder, oninput) => {
   const i = h('input', { type: 'search', placeholder, 'aria-label': placeholder, spellcheck: false, oninput });
@@ -130,12 +126,41 @@ T.webview.getCurrentWebview().onDragDropEvent(({ payload: p }) => {
 const asFiles = async (paths) => (paths.length ? (await invoke('stat_paths', { paths })).filter((s) => s.ok).map((s) => ({ ref: s.path, name: base(s.path) + (s.dir ? '.zip' : ''), size: s.dir ? null : s.size })) : []);
 
 // ---------------------------------------------------------------- people
-const D = { peers: [], people: [], users: [], mine: [], many: false };
+const D = { peers: [], people: [], users: [], mine: [], many: false, contacts: new Map(), settings: {} };
+
+/** Runs `f` once for many calls close together: with hundreds of people on a relay,
+    something changes all the time. */
+function calm(f, gap = 250) {
+  let running = false;
+  let again = false;
+  return async () => {
+    if (running) { again = true; return; }
+    running = true;
+    do {
+      again = false;
+      try { await f(); } catch (e) { console.warn(e); }
+      await new Promise((r) => setTimeout(r, gap));
+    } while (again);
+    running = false;
+  };
+}
+const nearness = (u) => { const s = u.devices.map((d) => d.state); return s.includes('both') || s.includes('lan') || u.devices.some((d) => d.lan); };
+/** Order of the list of people (settings > appearance). */
+const ORDER = {
+  lan: (u) => (nearness(u) ? 0 : u.state === 'off' ? 3 : u.state === 'hold' ? 2 : 1),
+  relay: (u) => (u.account && !['off', 'hold'].includes(u.state) ? 0 : nearness(u) ? 1 : u.state === 'hold' ? 2 : 3),
+};
+function listedUsers() {
+  const how = D.settings.people_order || 'lan';
+  const list = how === 'hide_lan' ? D.users.filter((u) => u.account) : how === 'hide_relay' ? D.users.filter((u) => !u.account || nearness(u)) : D.users;
+  const rank = ORDER[how === 'relay' || how === 'hide_lan' ? 'relay' : 'lan'];
+  return list.map((u) => [rank(u), u]).sort((a, b) => a[0] - b[0]).map((x) => x[1]); // stable: by name within
+}
 
 /** Loads devices and accounts and puts them together: a user is an account with its
     devices, or a device on the LAN that belongs to no account here. */
 async function loadPeople() {
-  [D.peers, D.people] = await Promise.all([invoke('peers'), invoke('people')]);
+  [D.peers, D.people, D.settings] = await Promise.all([invoke('peers'), invoke('people'), invoke('get_settings')]);
   const byId = new Map(D.peers.map((p) => [p.id, p]));
   const own = new Set(D.people.filter((p) => p.me).flatMap((p) => p.devices));
   D.mine = D.peers.filter((p) => p.mine || own.has(p.id));
@@ -144,10 +169,13 @@ async function loadPeople() {
   D.users = D.people.filter((p) => !p.me).map((p) => {
     const devices = p.devices.map((id) => byId.get(id)).filter(Boolean);
     devices.forEach((d) => used.add(d.id));
-    return { ...p, key: `${p.conn}/${p.account}`, devices, state: devices.length ? bestState(devices.map((d) => d.state)) : p.state };
+    return { ...p, key: `${p.conn}/${p.account}`, chat: { conn: p.conn, account: p.account }, devices, state: devices.length ? bestState(devices.map((d) => d.state)) : p.state };
   });
-  for (const p of D.peers) if (!used.has(p.id)) D.users.push({ key: p.id, name: p.display, username: p.username, devices: [p], state: p.state });
-  D.users.sort((a, b) => (b.state !== 'off') - (a.state !== 'off') || (b.state !== 'hold') - (a.state !== 'hold') || a.name.localeCompare(b.name, 'ko'));
+  for (const p of D.peers) if (!used.has(p.id)) D.users.push({ key: p.id, name: p.display, username: p.username, devices: [p], state: p.state, chat: { conn: LAN, account: p.id } });
+  D.users.sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }));
+  D.contacts = new Map([[LAN, []]]);
+  for (const p of D.people) if (p.me) (D.contacts.get(p.conn) || D.contacts.set(p.conn, []).get(p.conn)).push(p);
+  for (const u of D.users) (D.contacts.get(u.chat.conn) || D.contacts.set(u.chat.conn, []).get(u.chat.conn)).push({ ...u, ...u.chat });
 }
 const reachable = (u) => u.devices.filter((d) => d.reach).map((d) => d.id);
 const userOf = (dev) => D.users.find((u) => u.devices.some((d) => d.id === dev));
@@ -204,7 +232,8 @@ function recipients(sel, { all = false, onchange, onpick, exclude } = {}) {
     const raw = q.input.value.trim();
     const s = raw.toLowerCase();
     const can = (ids) => (all ? ids : ids.filter((x) => D.peers.find((p) => p.id === x)?.reach));
-    const users = D.users.filter((u) => u.devices.length && matches(u, s) && (all || u.state !== 'off'));
+    const found = D.users.filter((u) => u.devices.length && matches(u, s) && (all || u.state !== 'off'));
+    const users = found.slice(0, 100);
     const sets = [
       ...(exclude === 'groups' ? [] : groups).map((g) => ({ name: g.name, sub: `그룹 · ${g.members.length}대`, ids: can(g.members.map((m) => m.id)) })),
       ...depts.map((d) => ({ name: d.name, sub: `부서 · ${d.people}명${D.many ? ` · ${d.label}` : ''}`, ids: can(d.members) })),
@@ -220,16 +249,16 @@ function recipients(sel, { all = false, onchange, onpick, exclude } = {}) {
       users.length > 0 && [h('div', { class: 'sec' }, '사용자'), users.map((u) => [
         row(all ? u.devices.map((d) => d.id) : reachable(u), avatar(u.name, u.state), [h('b', { class: 'cut' }, u.name), handle(u), D.many && u.label && h('span', { class: 'tag' }, u.label)],
           STATE[u.state] + (u.devices.length > 1 ? ` · 기기 ${u.devices.length}대` : ''), fold(u)),
-        open.has(u.key) && u.devices.map(device)])],
+        open.has(u.key) && u.devices.map(device)]), found.length > 100 && h('div', { class: 'none mu' }, `${found.length - 100}명 더 있습니다. 이름으로 검색하세요`)],
       mine.length > 0 && [h('div', { class: 'sec' }, '내 기기'), mine.map((d) => row(can([d.id]), avatar(deviceName(d), d.state), h('b', { class: 'cut' }, deviceName(d)), STATE[d.state]))],
       !users.length && !sets.length && !mine.length && !isAddr(raw) && h('div', { class: 'none mu' }, raw ? '찾는 사람이 없습니다' : '보낼 수 있는 사람이 없습니다'));
     list.scrollTop = top;
   }
   q.input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !composing(e)) { e.stopPropagation(); if (sel.size && !q.input.value) onpick?.(); else list.querySelector('.row')?.click(); } });
-  const load = async () => {
+  const load = calm(async () => {
     [groups, depts] = await Promise.all([invoke('groups'), invoke('departments'), loadPeople()]);
     if (el.isConnected || !list.children.length) draw();
-  };
+  });
   on('peers groups relay', load);
   load();
   return { el, focus: () => q.input.focus() };
@@ -244,7 +273,8 @@ const TABS = [['people', 'users', '사용자'], ['chat', 'chat', '채팅'], ['no
 
 async function main() {
   $app.className = '';
-  let tab = V.tab || keep.get('tab') || 'people';
+  await loadPeople();
+  let tab = V.tab || D.settings.start_tab;
   if (!TABS.some((t) => t[0] === tab)) tab = 'people';
   const stage = h('main');
   const btns = {};
@@ -254,7 +284,6 @@ async function main() {
   const openTab = (t, focus) => {
     if (views[tab] && tab !== t) views[tab].hide?.();
     tab = t;
-    keep.set('tab', t);
     drawTabs();
     put(stage, views[t].el);
     views[t].show?.(focus);
@@ -268,7 +297,6 @@ async function main() {
   async function drawMe() {
     const s = await invoke('get_settings');
     const st = { online: 'online', dnd: 'dnd', offline: 'off' }[s.status];
-    main.settings = s;
     put(meBtn, h('span', { class: `dot s-${st}` }), h('span', { class: 'cut' }, s.name));
   }
   function statusMenu(at) {
@@ -280,15 +308,14 @@ async function main() {
     drawTabs();
   };
   render(h('header', { class: 'top' }, tabsEl, meBtn, iconBtn('gear', '설정', () => invoke('open_settings'))), stage);
-  on('status', drawMe);
-  on('relay peers', drawMe);
+  on('status relay peers', calm(drawMe));
   on('inbox', main.badges);
   on('goto', (v) => openTab(v.tab || tab, v.focus));
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && /^[1-4]$/.test(e.key)) { e.preventDefault(); openTab(TABS[e.key - 1][0]); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { const i = stage.querySelector('input[type=search]'); if (i) { e.preventDefault(); i.focus(); i.select(); } }
   });
-  await Promise.all([drawMe(), Chat.load(), loadPeople(), main.badges()]);
+  await Promise.all([drawMe(), Chat.load(), main.badges()]);
   openTab(tab, V.focus);
 }
 /** Opens a chat in the main window, or from another window there. */
@@ -299,39 +326,41 @@ function peopleTab() {
   const open = new Set();
   let selected = '';
   let allMine = false;
+  let extra = 0; // people asked for beyond the limit
   let recent = [];
-  const q = findBox('이름, @사용자 이름, 컴퓨터 이름 또는 주소', () => { clearTimeout(timer); timer = setTimeout(lookup, 300); draw(); });
+  const q = findBox('이름, @사용자 이름, 컴퓨터 이름 또는 주소', () => { clearTimeout(timer); timer = setTimeout(lookup, 300); extra = 0; draw(); });
   const list = h('div', { class: 'list' });
   const el = h('div', { class: 'pane' }, h('div', { class: 'tools wide' }, q.el, iconBtn('refresh', '다시 탐색', () => { invoke('rescan'); toast('사용자를 다시 찾는 중입니다'); })), list);
   let timer = 0;
   // On servers that list only people you know, the search asks the server too.
   async function lookup() { if (q.input.value.trim().length > 1) await invoke('search_contacts', { query: q.input.value }); }
 
-  const canChat = (u) => u.account && Chat.conn(u.conn)?.chat;
-  const chat = (u) => directChat(u.conn, u.account, showRoom);
+  const canChat = (u) => u.chat && Chat.conn(u.chat.conn)?.chat;
+  const chat = (u) => directChat(u.chat.conn, u.chat.account, showRoom);
   function act(u, ids) {
-    if (main.settings?.dblclick === 'chat' && canChat(u)) return chat(u);
+    if (D.settings.dblclick === 'chat' && canChat(u)) return chat(u);
     if (!ids.length && canChat(u)) return chat(u);
     writeTo(ids);
   }
   const pick = (key, row) => { selected = key; list.querySelectorAll('.row.on').forEach((x) => x.classList.remove('on')); row.classList.add('on'); };
   const menu = (e, u, ids, d) => popMenu(e, [
     ['pen', '쪽지 보내기', () => writeTo(ids)],
-    canChat(u) && ['chat', '채팅하기', () => chat(u)],
+    canChat(u) && !(d && u.account && u.devices.length > 1) && ['chat', '채팅하기', () => chat(u)],
     d && d.state === 'off' && !d.account && null,
     d && d.state === 'off' && !d.account && ['trash', '목록에서 지우기', async () => {
       if (await ask('목록에서 지우기', `'${d.display}' 님을 목록과 모든 그룹에서 지웁니다. 다시 접속하면 다시 나타납니다.`, '지우기')) invoke('forget_peer', { id: d.id }).catch((x) => toast(errText(x)));
     }, 'danger'],
   ]);
-  function buttons(u, ids) {
+  // Chats are with people: a single device of theirs only takes notes.
+  function buttons(u, ids, chatty) {
     return h('div', { class: 'do' }, h('button', { type: 'button', class: 'icon', title: '쪽지 보내기', 'aria-label': `${u.name}에게 쪽지 보내기`, disabled: !ids.length, onclick: (e) => { e.stopPropagation(); writeTo(ids); } }, ic('pen', 15)),
-      canChat(u) && h('button', { type: 'button', class: 'icon', title: '채팅하기', 'aria-label': `${u.name}과 채팅하기`, onclick: (e) => { e.stopPropagation(); chat(u); } }, ic('chat', 15)));
+      chatty && canChat(u) && h('button', { type: 'button', class: 'icon', title: '채팅하기', 'aria-label': `${u.name}과 채팅하기`, onclick: (e) => { e.stopPropagation(); chat(u); } }, ic('chat', 15)));
   }
   function line(key, u, { ids, face, name, sub, after, cls = '', device }) {
     const row = h('div', { class: `row ${cls}${selected === key ? ' on' : ''}${(device || u).state === 'off' ? ' dim' : ''}`, role: 'button', tabindex: 0,
-      onclick: () => pick(key, row), ondblclick: () => act(u, ids), oncontextmenu: (e) => { pick(key, row); menu(e, u, ids, device || (u.devices.length === 1 && u.devices[0])); },
+      onclick: () => pick(key, row), ondblclick: () => (device && u.account ? writeTo(ids) : act(u, ids)), oncontextmenu: (e) => { pick(key, row); menu(e, u, ids, device || (u.devices.length === 1 && u.devices[0])); },
       onkeydown: (e) => { if (e.key === 'Enter' && e.target === row) act(u, ids); } },
-    face, h('div', { class: 'main' }, h('div', { class: 't1' }, name), sub && h('div', { class: 't2' }, h('span', { class: 'cut' }, sub))), buttons(u, ids), after);
+    face, h('div', { class: 'main' }, h('div', { class: 't1' }, name), sub && h('div', { class: 't2' }, h('span', { class: 'cut' }, sub))), buttons(u, ids, !(device && u.account)), after);
     return row;
   }
   const deviceLine = (u, d, key) => line(key, u, { ids: d.reach ? [d.id] : [], device: d, cls: 'sub', face: dot(d.state),
@@ -346,13 +375,13 @@ function peopleTab() {
     unfolded && u.devices.map((d) => deviceLine(u, d, `${key}/${d.id}`))];
   }
 
-  /** The last five people (or devices) written to or heard from, by note or chat. */
+  /** The last people (or devices) written to or heard from, by note or chat. */
   async function loadRecent() {
     const [inbox, sent] = await Promise.all([invoke('inbox'), invoke('sent_list')]);
     const seen = [
       ...inbox.map((m) => ({ id: m.from_id, ts: m.ts, what: '받은 쪽지' })),
       ...sent.flatMap((s) => s.to.filter((r) => r.ok).map((r) => ({ id: r.id, ts: s.ts, what: '보낸 쪽지' }))),
-      ...Chat.rooms.filter((r) => r.kind === 'direct' && others(r).length === 1 && r.last).map((r) => ({ user: `${r.conn}/${others(r)[0].account}`, ts: r.ts, what: '채팅' })),
+      ...Chat.rooms.filter((r) => r.kind === 'direct' && others(r).length === 1 && r.last).map((r) => ({ user: r.conn === LAN ? r.id : `${r.conn}/${others(r)[0].account}`, ts: r.ts, what: '채팅' })),
     ].sort((a, b) => b.ts - a.ts);
     const out = new Map();
     for (const x of seen) {
@@ -361,7 +390,7 @@ function peopleTab() {
       if (!u || out.has(u.key)) continue;
       const d = x.id && u.account && u.devices.length > 1 && u.devices.find((v) => v.id === x.id);
       out.set(u.key, { u, sub: [x.what, time(x.ts), d && deviceName(d)].filter(Boolean).join(' · ') });
-      if (out.size === 5) break;
+      if (out.size >= D.settings.recent_max) break;
     }
     recent = [...out.values()];
   }
@@ -369,26 +398,28 @@ function peopleTab() {
   function draw() {
     const raw = q.input.value.trim();
     const s = raw.toLowerCase();
-    const users = D.users.filter((u) => matches(u, s));
+    const all = (s ? D.users : listedUsers()).filter((u) => matches(u, s));
+    const users = all.slice(0, D.settings.people_max + extra);
     const mine = D.mine.filter((d) => matches({ name: d.display, devices: [d] }, s));
     const shown = allMine || s ? mine : mine.slice(0, 3);
     const top = list.scrollTop;
     const linked = Chat.status.length > 0;
-    const on = users.filter((u) => !['off', 'hold'].includes(u.state)).length;
+    const on = all.filter((u) => !['off', 'hold'].includes(u.state)).length;
     put(list, h('div', { class: 'wide' },
       isAddr(raw) && addressRow(raw, (a) => writeTo([a])),
-      mine.length > 0 && [h('div', { class: 'sec' }, '내 기기'), shown.map((d) => line(`mine/${d.id}`, { name: deviceName(d), devices: [d], state: d.state }, { ids: d.reach ? [d.id] : [], device: d, face: avatar(deviceName(d), d.state), name: h('b', { class: 'cut' }, deviceName(d)), sub: STATE[d.state] })),
+      mine.length > 0 && (D.settings.show_mine || s) && [h('div', { class: 'sec' }, '내 기기'), shown.map((d) => line(`mine/${d.id}`, { name: deviceName(d), devices: [d], state: d.state }, { ids: d.reach ? [d.id] : [], device: d, face: avatar(deviceName(d), d.state), name: h('b', { class: 'cut' }, deviceName(d)), sub: STATE[d.state] })),
         mine.length > 3 && !s && h('button', { type: 'button', class: 'link moreline', 'aria-expanded': String(allMine), onclick: () => { allMine = !allMine; draw(); } }, allMine ? '접기' : `${mine.length - 3}대 더 보기`)],
-      !s && recent.length > 0 && [h('div', { class: 'sec' }, '최근 연락'), recent.map(({ u, sub }) => userLine(u, sub, 'recent/'))],
-      users.length > 0 && [h('div', { class: 'sec' }, s ? '검색 결과' : '사용자', h('span', { class: 'num', style: 'font-weight:400' }, s ? users.length : `${on}명 접속 중 · 전체 ${users.length}명`)), users.map((u) => userLine(u))]),
+      !s && D.settings.show_recent && recent.length > 0 && [h('div', { class: 'sec' }, '최근 연락'), recent.map(({ u, sub }) => userLine(u, sub, 'recent/'))],
+      users.length > 0 && [h('div', { class: 'sec' }, s ? '검색 결과' : '사용자', h('span', { class: 'num', style: 'font-weight:400' }, s ? all.length : `${on}명 접속 중 · 전체 ${all.length}명`)), users.map((u) => userLine(u)),
+        all.length > users.length && h('button', { type: 'button', class: 'link moreline', onclick: () => { extra += D.settings.people_max; draw(); } }, `${all.length - users.length}명 더 있습니다 · 더 보기`)]),
     !users.length && !isAddr(raw) && (s ? mine.length ? '' : blank('search', '찾는 사람이 없습니다', linked ? '다른 조직의 사람은 주소(예: kim@example:relay.example.com)로 찾을 수 있습니다.' : '릴레이 서버에 연결하면 다른 네트워크의 사용자도 찾을 수 있습니다.')
       : blank('users', '아직 보이는 사용자가 없습니다', '같은 네트워크에서 PopupMessenger를 켜 둔 사람이 여기에 나타납니다.', !linked && h('button', { type: 'button', class: 'primary', onclick: () => invoke('open_relay_setup') }, '릴레이 서버 연결'))));
     list.scrollTop = top;
   }
-  const reload = async () => { await Promise.all([loadPeople(), loadRecent()]); if (el.isConnected) draw(); };
+  const reload = calm(async () => { await loadPeople(); await loadRecent(); if (el.isConnected) draw(); });
   on('peers relay inbox sent', reload);
   q.input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !composing(e)) lookup(); if (e.key === 'Escape' && q.input.value) { q.input.value = ''; draw(); } });
-  return { el, show: async (focus) => { draw(); await reload(); if (focus === 'search') q.input.focus(); } };
+  return { el, show: async (focus) => { draw(); reload(); if (focus === 'search') q.input.focus(); } };
 }
 
 // ---------- chats
@@ -404,6 +435,8 @@ function chatTab() {
     if (room?.conn === conn && room.id === id) return room.focus();
     room?.close();
     room = chatRoom(conn, id, { left: iconBtn('back', '목록으로', shutRoom, { class: 'back' }), right: iconBtn('pop', '새 창으로 열기', () => pop({ conn, id })) });
+    // Just opened from the list of people after having been deleted: stays until used.
+    room.fresh = !!Chat.room(conn, id)?.hidden;
     put(stage, room.el);
     el.classList.add('open');
     onDrop = async (paths) => room?.addFiles(await asFiles(paths));
@@ -412,16 +445,16 @@ function chatTab() {
   }
   function idle() {
     const usable = Chat.usable().length;
-    put(stage, Chat.rooms.length ? blank('chat', '채팅방을 고르세요', '두 번 누르면 따로 창으로 열려 여러 대화를 나란히 볼 수 있습니다.')
-      : usable ? blank('chat', '대화를 시작해 보세요', '채팅은 서버에 저장되어 내 모든 기기에서 이어집니다.', h('button', { type: 'button', class: 'primary', onclick: () => newChat(open) }, '새 채팅'))
+    put(stage, Chat.listed().length ? blank('chat', '채팅방을 고르세요', '두 번 누르면 따로 창으로 열려 여러 대화를 나란히 볼 수 있습니다.')
+      : usable || ChatHost.contacts(LAN).length ? blank('chat', '대화를 시작해 보세요', usable ? '채팅은 서버에 저장되어 내 모든 기기에서 이어집니다.' : '같은 네트워크의 사람과 바로 채팅할 수 있습니다. 대화는 이 컴퓨터에 저장됩니다.', h('button', { type: 'button', class: 'primary', onclick: () => newChat(open) }, '새 채팅'))
         : Chat.status.length ? blank('server', Chat.status.some((c) => c.online) ? '이 서버에서는 채팅을 쓸 수 없습니다' : '서버에 연결하는 중입니다', Chat.status.some((c) => c.online) && '관리자가 채팅을 꺼 두었거나, 서버를 업데이트해야 합니다.')
-          : blank('server', '채팅은 릴레이 서버가 필요합니다', '서버에 연결하면 1:1 채팅과 그룹 채팅을 할 수 있습니다. 쪽지는 연결 없이도 같은 네트워크에서 쓸 수 있습니다.', h('button', { type: 'button', class: 'primary', onclick: () => invoke('open_relay_setup') }, '릴레이 서버 연결')));
+          : blank('server', '아직 채팅할 사람이 없습니다', '릴레이 서버에 연결하거나, 같은 네트워크에서 상대가 PopupMessenger를 켜면 채팅할 수 있습니다.', h('button', { type: 'button', class: 'primary', onclick: () => invoke('open_relay_setup') }, '릴레이 서버 연결')));
   }
   function draw() {
     const s = q.input.value.trim().toLowerCase();
-    const shown = Chat.rooms.filter((r) => !s || `${roomTitle(r)} ${r.members.map((m) => `${m.name} ${m.username}`).join(' ')}`.toLowerCase().includes(s));
+    const shown = Chat.listed().filter((r) => !s || `${roomTitle(r)} ${r.members.map((m) => `${m.name} ${m.username}`).join(' ')}`.toLowerCase().includes(s));
     const top = list.scrollTop;
-    put(list, shown.length ? shown.map((r) => roomRow(r, { on: room?.id === r.id && room.conn === r.conn, onclick: () => open(r.conn, r.id), ondblclick: () => pop(r) }))
+    put(list, shown.length ? shown.map((r) => roomRow(r, { on: room?.id === r.id && room.conn === r.conn, onclick: () => open(r.conn, r.id), ondblclick: () => pop(r), onmenu: (e) => popMenu(e, roomMenu(r, { pop: () => pop(r) })) }))
       : h('div', { class: 'none mu' }, s ? '찾는 채팅방이 없습니다' : '채팅방이 없습니다'));
     list.scrollTop = top;
   }
@@ -434,7 +467,10 @@ function chatTab() {
     do {
       again = false;
       await Chat.load();
-      if (room && Chat.status.length && !Chat.room(room.conn, room.id)) shutRoom();
+      // Left, or deleted while open.
+      const now = room && Chat.room(room.conn, room.id);
+      if (room && Chat.status.length + (room.conn === LAN) && (!now || (now.hidden && !room.fresh))) shutRoom();
+      else if (now && !now.hidden) room.fresh = false;
       await room?.refresh();
       if (el.isConnected) { draw(); if (!room) idle(); }
       main.badges?.();
@@ -461,7 +497,7 @@ async function roomView() {
   onDrop = async (paths) => room.addFiles(await asFiles(paths));
   render(room.el);
   room.focus();
-  on('chat relay', async () => { await Chat.load(); if (Chat.status.length && !name()) return close(); await room.refresh(); });
+  on('chat relay peers', calm(async () => { await loadPeople(); await Chat.load(); if (!name() && (V.conn === LAN || Chat.status.length)) return close(); await room.refresh(); }, 60));
 }
 
 // ---------- notes
@@ -594,7 +630,7 @@ function groupsTab() {
     })]), !gs.length && !ds.length && blank('group', '아직 그룹이 없습니다', '그룹을 만들면 여러 사람에게 한 번에 쪽지를 보내거나 그룹 채팅을 시작할 수 있습니다.', h('button', { type: 'button', class: 'primary', onclick: () => edit(null) }, '새 그룹')));
     list.scrollTop = top;
   }
-  on('groups peers relay', async () => { if (el.isConnected) { await loadPeople(); draw(); } });
+  on('groups peers relay', calm(async () => { if (el.isConnected) { await loadPeople(); draw(); } }));
   return { el, show: draw };
 }
 
@@ -764,6 +800,7 @@ async function settings() {
   const s = await invoke('get_settings');
   const me = await invoke('me');
   const field = (label, input) => h('label', { class: 'f' }, label, input);
+  const pick = (options, value) => h('select', {}, options.map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
   const box = (k) => (f[k] = h('input', { type: 'checkbox', checked: s[k] }));
   const check = (k, label, small) => h('label', { class: 'check' }, box(k), h('span', {}, label, small && h('small', {}, small)));
   const radio = (k, val, label, small, on) => { const i = h('input', { type: 'radio', name: k, value: val, checked: on }); return h('label', { class: 'check' }, i, h('span', {}, label, small && h('small', {}, small))); };
@@ -775,6 +812,10 @@ async function settings() {
     download_dir: h('input', { value: s.download_dir }),
     extra_hosts: h('input', { value: s.extra_hosts, placeholder: '예: 10.0.1.23, 10.0.2.5:55001' }),
     scan_span: h('input', { type: 'number', min: 1, value: s.scan_span }),
+    start_tab: pick(TABS.map(([v, , t]) => [v, t]), s.start_tab),
+    recent_max: h('input', { type: 'number', min: 1, max: 30, value: s.recent_max }),
+    people_order: pick([['lan', 'LAN 우선'], ['relay', '릴레이 우선'], ['hide_lan', 'LAN 사용자 가리기'], ['hide_relay', '릴레이 사용자 가리기']], s.people_order),
+    people_max: h('input', { type: 'number', min: 10, max: 1000, step: 10, value: s.people_max }),
   };
   const err = h('span', { class: 'status er' });
   const nameWarn = h('div', { class: 'warn', hidden: true });
@@ -789,6 +830,11 @@ async function settings() {
   const PAGES = [
     ['users', '내 정보', () => [field('이름', f.name), nameWarn, field('서명 (새 쪽지와 답장 끝에 붙습니다)', f.signature),
       h('fieldset', {}, h('legend', {}, '사용자를 두 번 누르면'), radio('dblclick', 'note', '쪽지 보내기', '', s.dblclick !== 'chat'), radio('dblclick', 'chat', '채팅 열기', '채팅할 수 없는 사람에게는 쪽지를 씁니다', s.dblclick === 'chat'))]],
+    ['layout', '모양', () => [
+      field('앱을 열면 보이는 화면', f.start_tab),
+      h('fieldset', {}, h('legend', {}, '사용자 화면에 보이기'), check('show_mine', '내 기기'), check('show_recent', '최근 연락'), h('div', { class: 'inline', style: 'padding-left:24px' }, field('최근 연락 최대 인원', f.recent_max), h('span'))),
+      h('div', { class: 'inline' }, field('사용자 목록', f.people_order), field('한 번에 표시할 사용자 수', f.people_max)),
+      h('div', { class: 'mu', style: 'margin-top:-8px' }, '넘는 사람은 "더 보기"나 검색으로 찾습니다. 수를 너무 크게 하면 사용자가 많은 서버에서 느려질 수 있습니다.')]],
     ['bell', '알림과 실행', () => [check('notify', '새 쪽지와 채팅을 화면에 띄우기', '끄면 트레이 아이콘에 빨간 점만 표시합니다'), check('autostart', '로그인할 때 자동 실행', '창을 열지 않고 트레이에서 기다립니다'), check('auto_online', '다시 시작하면 온라인으로 표시'),
       h('fieldset', {}, h('legend', {}, '메모리'), radio('mode', 'eff', '효율 모드', '창을 닫으면 메모리를 바로 돌려줍니다', !s.perf_mode), radio('mode', 'perf', '성능 모드', '창 하나를 미리 준비해 바로 엽니다. 메모리를 더 씁니다', s.perf_mode))]],
     ['folder', '파일', () => [field('받은 파일 저장 위치', h('div', { class: 'inline' }, f.download_dir, h('button', { type: 'button', onclick: async () => { const d = await invoke('pick_dir'); if (d) f.download_dir.value = d; } }, '바꾸기'))),
@@ -804,8 +850,10 @@ async function settings() {
     e.preventDefault();
     const r = (k) => form.querySelector(`input[name=${k}]:checked`).value;
     const n = { ...s, dblclick: r('dblclick'), perf_mode: r('mode') === 'perf', max_files: Math.max(0, parseInt(f.max_files.value, 10) || 0), max_file_gb: Math.max(0, parseFloat(f.max_file_gb.value) || 0), scan_span: Math.max(1, parseInt(f.scan_span.value, 10) || 10) };
-    for (const k of ['show_host', 'notify', 'autostart', 'context_menu', 'auto_online', 'split_folders']) n[k] = f[k].checked;
-    for (const k of ['name', 'signature', 'download_dir', 'extra_hosts']) n[k] = f[k].value;
+    for (const k of ['show_host', 'notify', 'autostart', 'context_menu', 'auto_online', 'split_folders', 'show_mine', 'show_recent']) n[k] = f[k].checked;
+    const int = (k, min, max) => Math.min(max, Math.max(min, parseInt(f[k].value, 10) || s[k]));
+    Object.assign(n, { recent_max: int('recent_max', 1, 30), people_max: int('people_max', 10, 1000) });
+    for (const k of ['name', 'signature', 'download_dir', 'extra_hosts', 'start_tab', 'people_order']) n[k] = f[k].value;
     try { await invoke('save_settings', { s: n }); close(); } catch (x) { err.textContent = errText(x); }
   }
   const nav = h('nav');
@@ -857,6 +905,7 @@ function drawConn(r, device, first) {
     h('div', { class: 'in' },
       changed.length > 0 && h('div', { class: 'warn' }, `보안 키가 바뀐 기기가 있습니다: ${changed.map((c) => `${c.name} (${fp(c.fingerprint)})`).join(', ')}. 상대에게 직접 확인한 뒤 수락하세요. 수락하기 전에는 종단간 암호화로 보내지 않습니다. `,
         h('a', { onclick: () => invoke('relay_accept_keys', { id: r.id }) }, '새 키 수락')),
+      h('div', { class: 'inline', style: 'align-items:center' }, h('div', {}, h('div', { class: 'mu', style: 'font-size:12px' }, '계정 이름 (채팅과 사용자 목록)'), h('b', {}, r.display || r.username || '—')), h('button', { type: 'button', class: 'mini', disabled: r.state !== 'online', onclick: () => accountName(r.id, r.display) }, '바꾸기')),
       holdControl(r),
       kv([
         ['서버', `${r.server_name || '(이름 없음)'} · ${r.url}`],
@@ -1015,7 +1064,9 @@ async function relaysetup() {
 const ChatHost = {
   touch: false,
   dialog, toast,
-  contacts: (conn) => D.people.filter((p) => p.conn === conn).map((p) => ({ ...p, state: D.users.find((u) => u.key === `${conn}/${p.account}`)?.state || p.state })),
+  lan: true,
+  lanState: (id) => D.peers.find((p) => p.id === id)?.state || 'off',
+  contacts: (conn) => D.contacts.get(conn) || [],
   pickFiles: async () => asFiles(await invoke('pick_files')),
   viewing: (conn, room) => invoke('chat_viewing', { conn, room }),
 };

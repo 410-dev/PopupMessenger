@@ -220,6 +220,36 @@ pub fn open_group_compose(app: &AppHandle, group: &str) {
     open(app, &label, json!({ "v": "compose", "to": [], "files": [], "group": group }), "그룹 쪽지 쓰기", (480.0, 500.0), false);
 }
 
+pub const TABS: [&str; 4] = ["people", "chat", "notes", "groups"];
+
+/// The main window opens the size it was closed at; the first time tall and narrow, as
+/// far as the screen allows.
+fn main_size(app: &AppHandle) -> (f64, f64) {
+    let saved = app.state::<AppState>().settings.lock().unwrap().main_size;
+    let (w, h) = saved.unwrap_or((440.0, 780.0));
+    match app.primary_monitor() {
+        Ok(Some(m)) => {
+            let area = m.work_area().size.to_logical::<f64>(m.scale_factor());
+            // The title bar comes on top.
+            (w.min(area.width), h.min(area.height - 48.0))
+        }
+        _ => (w, h),
+    }
+}
+
+pub fn remember_size(w: &tauri::Window) {
+    let app = w.app_handle();
+    let main = app.state::<AppState>().aliases.lock().unwrap().get("main").cloned();
+    if w.label() != main.as_deref().unwrap_or("main") || w.is_maximized().unwrap_or(false) || w.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    if let (Ok(size), Ok(k)) = (w.inner_size(), w.scale_factor()) {
+        let s = size.to_logical::<f64>(k);
+        app.state::<AppState>().settings.lock().unwrap().main_size = Some((s.width.max(MIN_MAIN.0), s.height.max(MIN_MAIN.1)));
+        app.state::<AppState>().save_settings();
+    }
+}
+
 /// The main window, on `tab` ("people", "chat", "notes" or "groups"), and there on
 /// `focus` ("search", or {conn, room}).
 pub fn open_main(app: &AppHandle, tab: &str, focus: Value) {
@@ -229,7 +259,7 @@ pub fn open_main(app: &AppHandle, tab: &str, focus: Value) {
     if let Some(w) = find(app, "main") {
         let _ = w.emit_to(w.label(), "goto", &view);
     }
-    open(app, "main", view, "PopupMessenger", (940.0, 660.0), false);
+    open(app, "main", view, "PopupMessenger", main_size(app), false);
 }
 
 /// One chat room in a window of its own; any number of them side by side.

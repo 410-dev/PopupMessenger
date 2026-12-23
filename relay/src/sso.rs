@@ -499,8 +499,8 @@ fn sign_up(tn: &Tenant, c: &Config, subject: &str, login_id: &str, wanted: &str,
     };
     // No password: the owner may not set one here, and apps are added with a device code.
     tx.execute(
-        "INSERT INTO accounts (id, username, name, state, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-        params![id, username, if name.is_empty() { &username } else { &name }, state, now],
+        "INSERT INTO accounts (id, username, name, display, state, created, updated) VALUES (?1, ?2, ?3, ?6, ?4, ?5, ?5)",
+        params![id, username, if name.is_empty() { &username } else { &name }, state, now, name],
     )
     .and_then(|_| {
         tx.execute(

@@ -491,10 +491,9 @@ async fn patch_me(me: Me, Json(p): Json<NamePatch>) -> Res {
     }
     {
         let db = me.tn.db();
-        db.execute("UPDATE accounts SET name = ?1 WHERE id = ?2", params![name, me.account]).map_err(db_err)?;
         store::audit_for(&db, &format!("user:{}", me.username), "user_name", &name, &me.account);
     }
-    me.tn.contact_changed(&me.account);
+    crate::chat::set_display(&me.tn, &me.account, &name).map_err(|e| bad(e.reason))?;
     Ok(Json(json!({ "ok": true })))
 }
 

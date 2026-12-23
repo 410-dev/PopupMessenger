@@ -45,6 +45,22 @@ struct Room {
     synced: i64,
     /// There are older messages on the server.
     more: bool,
+    /// What only this user calls it, decrypted.
+    alias: String,
+    /// Deleted on this device up to here (`view.cleared`: on all of the user's devices).
+    cleared: i64,
+}
+
+impl Room {
+    /// Messages up to this seq were deleted by the user.
+    fn gone(&self) -> i64 {
+        self.cleared.max(self.view["cleared"].as_i64().unwrap_or(0))
+    }
+
+    fn forget_cleared(&mut self) {
+        let upto = self.gone();
+        self.msgs.retain(|m| m.seq > upto);
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -71,10 +87,10 @@ pub struct Msg {
     /// Waiting for the room key; `raw` is opened when it comes.
     pub locked: bool,
     #[serde(skip_serializing_if = "Value::is_null")]
-    raw: Value,
+    pub(crate) raw: Value,
     /// Key of the attachments.
     #[serde(skip_serializing_if = "String::is_empty")]
-    fk: String,
+    pub(crate) fk: String,
 }
 
 #[derive(Default)]
@@ -222,18 +238,25 @@ fn read_msg(st: &Chat, conn: &str, room: &str, m: &Value) -> Msg {
     out
 }
 
-fn read_title(st: &Chat, conn: &str, view: &Value) -> Option<String> {
-    let n = &view["name"];
+/// The room's `name` or `alias`; `None` while its key is not here.
+fn read_name(st: &Chat, conn: &str, view: &Value, which: &str) -> Option<String> {
+    let n = &view[which];
+    if n.is_null() {
+        return Some(String::new());
+    }
     if let Some(s) = n.as_str() {
         return Some(s.to_string());
     }
     let (room, epoch) = (view["id"].as_str()?, n["epoch"].as_i64()?);
     let k = st.key(conn, room, epoch)?;
-    e2ee::open_json(&k, &format!("{room}|{epoch}|name"), n["nonce"].as_str()?, n["data"].as_str()?).map(|v| text(&v["name"]))
+    e2ee::open_json(&k, &format!("{room}|{epoch}|{which}"), n["nonce"].as_str()?, n["data"].as_str()?).map(|v| text(&v["name"]))
 }
 
 /// Puts a changed message in its place.
 fn put(r: &mut Room, m: Msg) {
+    if m.seq <= r.gone() {
+        return;
+    }
     match r.msgs.binary_search_by_key(&m.seq, |x| x.seq) {
         Ok(i) => r.msgs[i] = m,
         // Older than what is loaded: it comes with its page.
@@ -244,7 +267,8 @@ fn put(r: &mut Room, m: Msg) {
 
 fn set_view(st: &Chat, conn: &str, view: Value) {
     let id = text(&view["id"]);
-    let title = read_title(st, conn, &view);
+    let title = read_name(st, conn, &view, "name");
+    let alias = read_name(st, conn, &view, "alias");
     let mut rooms = st.rooms.lock().unwrap();
     let i = rooms.iter().position(|r| r.conn == conn && r.view["id"] == id.as_str());
     let i = i.unwrap_or_else(|| {
@@ -256,6 +280,10 @@ fn set_view(st: &Chat, conn: &str, view: Value) {
     if let Some(t) = title {
         rooms[i].title = t;
     }
+    if let Some(a) = alias {
+        rooms[i].alias = a;
+    }
+    rooms[i].forget_cleared();
 }
 
 // ---------------------------------------------------------------- following the server
@@ -347,8 +375,10 @@ async fn sync(app: &AppHandle, conn: &str, room: &str) -> R<()> {
         let more = r["more"] == true;
         st.room(conn, room, |r| {
             if first {
-                r.more = more;
                 r.msgs = msgs;
+                // Nothing older is wanted where this device's part begins.
+                r.more = more && r.msgs.first().is_some_and(|m| m.seq > r.gone() + 1);
+                r.forget_cleared();
                 r.loaded = true;
                 r.synced = rev.max(last);
             } else {
@@ -402,7 +432,7 @@ pub async fn event(app: &AppHandle, conn: &str, f: &Value) {
                     put(r, msg.clone());
                     r.synced = msg.rev;
                 }
-                (r.loaded && msg.rev > r.synced, known, r.view["muted"] == true, r.title.clone(), r.view["kind"] == "group")
+                (r.loaded && msg.rev > r.synced, known, r.view["muted"] == true, if r.alias.is_empty() { r.title.clone() } else { r.alias.clone() }, r.view["kind"] == "group")
             });
             match found {
                 None => {
@@ -436,6 +466,21 @@ pub async fn event(app: &AppHandle, conn: &str, f: &Value) {
             };
             if let Some(r) = gone {
                 drop_files(app, &r);
+            }
+            changed(app, conn, &room);
+        }
+        "room_cleared" => {
+            let upto = f["upto"].as_i64().unwrap_or(0);
+            let old = st.room(conn, &room, |r| {
+                let old = r.clone();
+                r.view["cleared"] = json!(upto);
+                r.view["unread"] = json!(0);
+                r.forget_cleared();
+                r.more = false;
+                old
+            });
+            if let Some(o) = old {
+                drop_files(app, &o);
             }
             changed(app, conn, &room);
         }
@@ -498,12 +543,15 @@ async fn load_keys(app: &AppHandle, conn: &str, room: &str) {
     let views: Vec<Value> = st.rooms.lock().unwrap().iter().filter(|r| r.conn == conn).map(|r| r.view.clone()).collect();
     for v in views {
         let id = text(&v["id"]);
-        let title = read_title(&st, conn, &v);
+        let (title, alias) = (read_name(&st, conn, &v, "name"), read_name(&st, conn, &v, "alias"));
         let locked: Vec<Value> = st.room(conn, &id, |r| r.msgs.iter().filter(|m| m.locked).map(|m| m.raw.clone()).collect()).unwrap_or_default();
         let open: Vec<Msg> = locked.iter().map(|m| read_msg(&st, conn, &id, m)).filter(|m| !m.locked).collect();
         st.room(conn, &id, |r| {
             if let Some(t) = title {
                 r.title = t;
+            }
+            if let Some(a) = alias {
+                r.alias = a;
             }
             for m in open {
                 put(r, m);
@@ -589,7 +637,7 @@ async fn sending_key(app: &AppHandle, conn: &str, room: &str) -> R<(i64, e2ee::K
             });
             // The name goes under the new key too, for people who only have that one.
             if name.is_object() && !title.is_empty() {
-                let name = seal_name(room, next, &key, &title)?;
+                let name = seal_name(room, next, &key, "name", &title)?;
                 let _ = ask(app, conn, json!({ "t": "room_rename", "room": room, "name": name, "quiet": true })).await;
             }
             return Ok((next, key));
@@ -599,8 +647,8 @@ async fn sending_key(app: &AppHandle, conn: &str, room: &str) -> R<(i64, e2ee::K
     Err("채팅방의 보안 키를 준비하지 못했습니다. 다시 시도하세요".into())
 }
 
-fn seal_name(room: &str, epoch: i64, key: &e2ee::Key, name: &str) -> R<Value> {
-    let (nonce, data) = e2ee::seal_json(key, &format!("{room}|{epoch}|name"), &json!({ "name": name }))?;
+fn seal_name(room: &str, epoch: i64, key: &e2ee::Key, which: &str, name: &str) -> R<Value> {
+    let (nonce, data) = e2ee::seal_json(key, &format!("{room}|{epoch}|{which}"), &json!({ "name": name }))?;
     Ok(json!({ "enc": ALG, "epoch": epoch, "nonce": nonce, "data": data }))
 }
 
@@ -629,11 +677,15 @@ pub fn chat_rooms(app: AppHandle) -> Vec<Value> {
         .filter(|r| known.iter().any(|c| c.0 == r.conn))
         .map(|r| {
             let mut v = r.view.clone();
-            let last = &r.view["last"];
+            let mine = host::account(&app, &r.conn);
+            let deleted = r.gone();
+            let last = Some(&r.view["last"]).filter(|l| l["seq"].as_i64().unwrap_or(0) > deleted).unwrap_or(&Value::Null);
             let ts = last["ts"].as_i64().or(r.view["created"].as_i64()).unwrap_or(0);
             v["conn"] = json!(r.conn);
-            v["name"] = json!(r.title);
-            v["me"] = json!(host::account(&app, &r.conn));
+            v["name"] = json!(if r.alias.is_empty() { &r.title } else { &r.alias });
+            v["me"] = json!(mine);
+            // Not listed: deleted and quiet since, or someone only opened a chat with us.
+            v["hidden"] = json!(last.is_null() && (deleted > 0 || (r.view["kind"] == "direct" && r.view["created_by"] != mine.as_str())));
             v["ts"] = json!(ts);
             v["last"] = if last.is_null() { Value::Null } else { shown(&read_msg(&st, &r.conn, r.view["id"].as_str().unwrap_or(""), last)) };
             v
@@ -702,7 +754,7 @@ pub async fn chat_older(app: AppHandle, conn: String, room: String) -> R<Value> 
             for m in msgs {
                 put(x, m);
             }
-            x.more = r["more"] == true;
+            x.more = r["more"] == true && x.msgs.first().is_some_and(|m| m.seq > x.gone() + 1);
         });
     }
     page(&app, &conn, &room)
@@ -726,19 +778,58 @@ pub async fn chat_create(app: AppHandle, conn: String, members: Vec<String>, nam
 }
 
 async fn rename(app: &AppHandle, conn: &str, room: &str, name: &str, quiet: bool) -> R<()> {
-    let v = if host::secure(app, conn) && !name.is_empty() {
-        let (epoch, key) = sending_key(app, conn, room).await?;
-        seal_name(room, epoch, &key, name)?
-    } else {
-        json!(name)
-    };
+    let v = name_value(app, conn, room, "name", name).await?;
     ask(app, conn, json!({ "t": "room_rename", "room": room, "name": v, "quiet": quiet })).await?;
     Ok(())
+}
+
+/// A name as the server may see it.
+async fn name_value(app: &AppHandle, conn: &str, room: &str, which: &str, name: &str) -> R<Value> {
+    if !host::secure(app, conn) || name.is_empty() {
+        return Ok(json!(name));
+    }
+    let (epoch, key) = sending_key(app, conn, room).await?;
+    seal_name(room, epoch, &key, which, name)
 }
 
 #[tauri::command]
 pub async fn chat_rename(app: AppHandle, conn: String, room: String, name: String) -> R<()> {
     rename(&app, &conn, &room, name.trim(), false).await
+}
+
+/// What the user alone calls the room, on all their devices.
+#[tauri::command]
+pub async fn chat_alias(app: AppHandle, conn: String, room: String, name: String) -> R<()> {
+    let v = name_value(&app, &conn, &room, "alias", name.trim()).await?;
+    ask(&app, &conn, json!({ "t": "room_alias", "room": room, "name": v })).await.map(|_| ())
+}
+
+/// Deletes the conversation for the user, here or (`everywhere`) on all their devices.
+/// The others keep it, and the room comes back with the next message.
+#[tauri::command]
+pub async fn chat_clear(app: AppHandle, conn: String, room: String, everywhere: bool) -> R<()> {
+    if everywhere {
+        return ask(&app, &conn, json!({ "t": "room_clear", "room": room })).await.map(|_| ());
+    }
+    let old = state(&app).room(&conn, &room, |r| {
+        let old = r.clone();
+        r.cleared = r.view["rev"].as_i64().unwrap_or(0);
+        r.view["unread"] = json!(0);
+        r.forget_cleared();
+        r.more = false;
+        old
+    });
+    let old = old.ok_or("없는 채팅방입니다")?;
+    drop_files(&app, &old);
+    changed(&app, &conn, &room);
+    let _ = ask(&app, &conn, json!({ "t": "chat_read", "room": room, "seq": old.view["rev"] })).await;
+    Ok(())
+}
+
+/// The user's name where devices do not matter: chats and lists of people.
+#[tauri::command]
+pub async fn chat_account_name(app: AppHandle, conn: String, name: String) -> R<()> {
+    ask(&app, &conn, json!({ "t": "account_name", "name": name.trim() })).await.map(|_| ())
 }
 
 #[tauri::command]
@@ -980,8 +1071,15 @@ pub async fn chat_picture(app: AppHandle, conn: String, room: String, id: String
     if size > PICTURE_MAX {
         return Err("미리 보기에는 너무 큰 그림입니다".into());
     }
-    let p = fetch(&app, &conn, &room, &id, idx).await?;
-    let b = tokio::fs::read(&p).await.map_err(|e| e.to_string())?;
+    picture(&fetch(&app, &conn, &room, &id, idx).await?).await
+}
+
+/// A picture file as a data URL.
+pub async fn picture(p: &Path) -> R<String> {
+    if tokio::fs::metadata(p).await.map_err(|e| e.to_string())?.len() > PICTURE_MAX {
+        return Err("미리 보기에는 너무 큰 그림입니다".into());
+    }
+    let b = tokio::fs::read(p).await.map_err(|e| e.to_string())?;
     // By content, not by name.
     let mime = match b.as_slice() {
         [0x89, b'P', b'N', b'G', ..] => "image/png",
@@ -1033,5 +1131,11 @@ mod tests {
         assert_eq!(r.msgs.len(), 3, "a page not loaded yet");
         put(&mut r, Msg { deleted: true, ..msg(7) });
         assert!(r.msgs[1].deleted && r.msgs.len() == 3);
+        // Deleted here up to 7: only what came after is left, and nothing older returns.
+        r.cleared = 7;
+        r.forget_cleared();
+        r.more = false;
+        put(&mut r, msg(6));
+        assert_eq!(r.msgs.iter().map(|m| m.seq).collect::<Vec<_>>(), [9]);
     }
 }

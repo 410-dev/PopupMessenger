@@ -909,6 +909,11 @@ fn control_req(server: &Server, tn: &Tenant, me: &LoggedIn, t: &str, req: &Value
                 .execute("DELETE FROM expired WHERE device = ?1", [&me.device]);
             Ok(json!({ "t": "ok" }))
         }
+        "account_name" => {
+            crate::chat::set_display(tn, &me.account, &s_field(req, "name", 64))?;
+            store::audit_for(&tn.db(), &format!("device:{}", me.device), "user_name", &s_field(req, "name", 64), &me.account);
+            Ok(json!({ "t": "ok" }))
+        }
         "push_token" => {
             let (platform, token) = (s_field(req, "platform", 16), s_field(req, "token", 5000));
             crate::push::register(tn, &me.device, &platform, &token).map_err(|e| perr("bad_request", e))?;

@@ -35,6 +35,8 @@ export function audit({ touch }) {
   for (const e of document.querySelectorAll('.cut')) {
     if (seen(e) && inTop(e) && e.scrollWidth > e.clientWidth + 1 && e.clientWidth < 44) out.push(`cut to nothing: ${name(e)} ${e.clientWidth}px`);
   }
+  // A search box is as high as its field, whatever it is in.
+  for (const e of document.querySelectorAll('.find')) if (seen(e) && e.offsetHeight > 40) out.push(`dead space: ${name(e)} is ${e.offsetHeight}px high`);
   // Buttons on top of each other.
   const bs = [...document.querySelectorAll('button')].filter((b) => seen(b) && inTop(b)).map((b) => [b, b.getBoundingClientRect()]);
   bs.forEach(([a, x], i) => bs.slice(i + 1).forEach(([b, y]) => {

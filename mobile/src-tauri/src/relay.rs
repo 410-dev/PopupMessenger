@@ -636,6 +636,7 @@ pub fn info(app: &AppHandle) -> Value {
                 "url": c.url, "tls": c.tls, "fingerprint": c.fingerprint, "server_id": c.server_id, "server_name": c.server_name,
                 "server_version": c.server_version, "domain": c.domain, "tenancy": c.tenancy, "tenancy_name": c.tenancy_name,
                 "address": c.address, "username": c.username, "account": c.account,
+                "display": c.contacts.get(&c.account).map(|e| e["display"].clone()),
                 "policy": c.policy, "my_key": my_key, "key_changed": changed, "features": c.features, "push": c.push,
                 "hold": if c.has("hold") { json!(c.hold) } else { Value::Null },
             })
@@ -1289,7 +1290,8 @@ pub fn contacts(app: &AppHandle) -> Vec<Value> {
                 "conn_label": label,
                 "account": acc,
                 "username": e["username"].as_str().unwrap_or(""),
-                "name": if mine { "내 다른 기기" } else { e["name"].as_str().unwrap_or("") },
+                // Not a device's name ("display": servers since 1.261223.03).
+                "name": if mine { "내 다른 기기" } else { e["display"].as_str().filter(|n| !n.is_empty()).or(e["name"].as_str()).unwrap_or("") },
                 "me": mine,
                 "state": state,
                 "devices": devices,
@@ -1320,7 +1322,7 @@ pub fn target_name(app: &AppHandle, conn: &str, to: &str) -> String {
     let c = conn.cfg.lock().unwrap();
     match to.split_once('/') {
         Some((_, d)) => device_name(&c, d),
-        None => c.entry(to).and_then(|e| e["name"].as_str()).unwrap_or(to).to_string(),
+        None => c.entry(to).and_then(|e| e["display"].as_str().filter(|n| !n.is_empty()).or(e["name"].as_str())).unwrap_or(to).to_string(),
     }
 }
 

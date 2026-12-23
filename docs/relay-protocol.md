@@ -210,6 +210,7 @@ PopupMessenger의 선택적 셀프호스팅 릴레이 서버와 클라이언트 
         "updated": 1767099990000 } ] }
 ```
 
+- `display`: 기기와 관계없는 사람 이름. `name`은 마지막에 접속한 기기의 이름이라 바뀔 수 있으므로, 사람 단위로 보여 줄 때와 채팅에는 `display`를 씁니다. 정한 이름이 없으면 기기 이름들의 공통 부분("홍길동 - PC", "홍길동 - 폰" → "홍길동"), 없으면 사용자 이름입니다.
 - 기기의 `hold`: 그 기기가 오프라인일 때 서버가 쪽지를 보관해 주는지(4.10). 꺼져 있고 오프라인이면 보낼 수 없습니다.
 - `departments`: 그 계정이 속한 부서 ID(9.2). 연락처는 같은 Tenancy 안의 계정만 보여 줍니다.
 - ID가 `api-`로 시작하는 기기는 API 키(10절)입니다. 이름이 `API: …`이고 늘 오프라인으로 보입니다.
@@ -585,6 +586,9 @@ curl -s https://relay.example.com/api/v1/send -H "Authorization: Bearer $KEY" \
 | `room_invite` `{room, members}` | 참여자 누구나 초대할 수 있음 (그룹만) |
 | `room_leave` `{room}` / `room_rename` `{room, name}` | 그룹만. 이름을 새 키로 다시 암호화할 때는 `"quiet": true`로 안내 메시지를 남기지 않음 |
 | `room_mute` `{room, on}` | 내 모든 기기에서 이 방의 알림 끄기 |
+| `room_alias` `{room, name}` | 나에게만 보이는 방 이름(내 모든 기기). E2EE면 11.4처럼 암호화하며 AAD는 `방\|epoch\|alias` |
+| `room_clear` `{room}` | 지금까지의 대화를 내 계정에서 지움. 참여는 유지되고 다른 사람의 대화는 그대로. 내 기기들에 `room_cleared` `{room, upto}` 이벤트. 모든 참여자가 지운 메시지는 서버에서도 삭제 |
+| `account_name` `{name}` | 계정의 표시 이름(아래 `display`). 비우면 자동 |
 
 ```json
 { "id": "…", "kind": "group", "name": "배포 준비", "members": [ { "account": "…", "username": "kim", "name": "김철수", "read": 41 } ],
@@ -592,6 +596,7 @@ curl -s https://relay.example.com/api/v1/send -H "Authorization: Bearer $KEY" \
   "last": { …메시지… }, "created": 1767…, "created_by": "<계정 ID>" }
 ```
 
+- 방에는 `alias`(내 방 이름)와 `cleared`(이 `seq`까지 내가 지움)도 있습니다. `last`와 `chat_history`에는 지운 뒤의 메시지만 나옵니다.
 - `rev`: 방에서 무엇이든 바뀔 때마다 1씩 커지는 번호. `read`: 그 사람이 읽은 마지막 메시지의 `seq`. E2EE Tenancy의 `name`은 11.4의 암호문입니다.
 - 이벤트: `room`(방이 생기거나 바뀜), `room_gone`(나감), `chat`(메시지가 생기거나 지워짐), `chat_read` `{room, account, read}`, `chat_typing` `{room, account}`, `chat_keys`와 `chat_want`(11.4).
 
@@ -645,3 +650,17 @@ curl -s https://relay.example.com/api/v1/send -H "Authorization: Bearer $KEY" \
 서버에 자격 증명이 있을 때만 동작합니다(relay/README.md). 접속해 있지 않은 기기에 쪽지나 채팅이 오면 보냅니다. 방해금지 기기와 알림을 끈 방은 뺍니다.
 Google과 Apple에는 보낸 사람 이름과 "쪽지를 보냈습니다" / "새 메시지를 보냈습니다"만 전달하고, 내용은 보내지 않습니다.
 데이터 필드 `kind`(`note` | `chat`), `tenancy`, `room`으로 앱이 무엇을 열지 정합니다.
+
+---
+
+## 13. LAN 채팅 (LAN 프로토콜 4)
+
+릴레이 계정을 알 수 없는 LAN 사용자와의 1:1 채팅입니다. 서버가 없으므로 기기 하나가 상대 하나이고, 대화는 양쪽 컴퓨터에 저장되며, 둘 다 켜져 있을 때만 보낼 수 있습니다. 쪽지와 같은 TCP 포트와 프레임을 쓰고, 암호화하지 않습니다. 탐색 메타의 `ver`가 4 이상인 상대에게만 보냅니다.
+
+```json
+→ { "t": "chat", "id": "<영문·숫자 8~64자>", "from": { …탐색 메타… }, "text": "…", "reply": { "id", "name", "text" }, "files": [ { "name", "size" } ] }
+← { "t": "ok" }  (파일 바이트)  ← { "t": "done" }        // 이미 받은 id면 바로 done
+→ { "t": "chat_ctl", "from": { … }, "op": "read" | "typing" | "delete", "id": "<메시지 ID>" }   ← { "t": "ok" }
+```
+
+`delete`는 그 기기가 보낸 메시지에만 적용합니다.

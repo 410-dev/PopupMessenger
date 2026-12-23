@@ -84,7 +84,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         (s.notify, s.status)
     };
 
-    let chats = crate::chat::unread(app);
+    let chats = crate::chat::unread(app) + crate::lan_chat::unread(app);
     let m = Menu::new(app)?;
     m.append(&MenuItem::with_id(app, "open", "PopupMessenger 열기", true, None::<&str>)?)?;
     m.append(&PredefinedMenuItem::separator(app)?)?;
@@ -150,7 +150,7 @@ pub fn refresh(app: &AppHandle) {
         }
         let st = a.state::<AppState>();
         let unread = st.unread();
-        let chats = crate::chat::unread(&a);
+        let chats = crate::chat::unread(&a) + crate::lan_chat::unread(&a);
         let status = st.settings.lock().unwrap().status;
         let _ = tray.set_icon(Some(icon(status, unread > 0 || chats > 0)));
         let mut tip = format!("PopupMessenger - {}", status.label());

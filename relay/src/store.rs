@@ -147,6 +147,16 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN hold INTEGER NOT NULL DEFAULT 1;"))?;
         }
     }
+    // Added in 1.261223.03. `display`: the person's own name; `accounts.name` is whatever
+    // their last device is called. `cleared`: messages up to this seq are gone for this
+    // member (they deleted the room); `alias`: what only they call it.
+    for (table, column) in [("accounts", "display TEXT NOT NULL DEFAULT ''"), ("room_members", "cleared INTEGER NOT NULL DEFAULT 0"), ("room_members", "alias TEXT NOT NULL DEFAULT '\"\"'")] {
+        let name = column.split(' ').next().unwrap_or("");
+        let has: bool = c.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = '{name}'"))?.exists([])?;
+        if !has {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column};"))?;
+        }
+    }
     // Added with tenancies: the sender's address, for messages between tenancies.
     let has: bool = c
         .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'from_addr'")?
@@ -307,6 +317,58 @@ fn rank(s: &str) -> u8 {
     }
 }
 
+/// What a person is called where devices do not matter (chats, lists of people): the name
+/// they set for the account, else what their devices' names have in common ("Kim - Laptop"
+/// and "Kim - Phone" are Kim), else the username.
+pub fn display_name(c: &Connection, account: &str) -> String {
+    let (display, username, name): (String, String, String) = c
+        .prepare_cached("SELECT display, COALESCE(username, ''), name FROM accounts WHERE id = ?1")
+        .and_then(|mut st| st.query_row([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))
+        .unwrap_or_default();
+    if !display.is_empty() {
+        return display;
+    }
+    let devices: Vec<String> = c
+        .prepare_cached("SELECT DISTINCT json_extract(profile, '$.name') FROM devices WHERE account = ?1 AND id NOT LIKE 'api-%' AND COALESCE(json_extract(profile, '$.name'), '') != ''")
+        .and_then(|mut st| st.query_map([account], |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    [common_name(&devices), username, name].into_iter().find(|n| !n.is_empty()).unwrap_or_else(|| account.to_string())
+}
+
+/// The words all names start with, or nothing.
+fn common_name(names: &[String]) -> String {
+    let Some(first) = names.first() else { return String::new() };
+    let first: Vec<char> = first.trim().chars().collect();
+    let mut n = first.len();
+    for other in &names[1..] {
+        let other: Vec<char> = other.trim().chars().collect();
+        let mut k = first.iter().zip(&other).take_while(|(a, b)| a == b).count().min(n);
+        // Not in the middle of a word.
+        let inside = |v: &[char]| k > 0 && k < v.len() && v[k].is_alphanumeric();
+        if (inside(&first) || inside(&other)) && first[..k].last().is_some_and(|c| c.is_alphanumeric()) {
+            k = first[..k].iter().rposition(|c| !c.is_alphanumeric()).unwrap_or(0);
+        }
+        n = k;
+    }
+    let s: String = first[..n].iter().collect();
+    let s = s.trim_end_matches(|c: char| !c.is_alphanumeric() && !")].!?".contains(c));
+    if s.chars().count() < 2 { String::new() } else { s.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names_in_common() {
+        let f = |v: &[&str]| super::common_name(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(f(&["Hoyoun Song - Fold 7", "Hoyoun Song - FSS Ubuntu", "Hoyoun Song"]), "Hoyoun Song");
+        assert_eq!(f(&["김철수 PC", "김철수 Phone"]), "김철수");
+        assert_eq!(f(&["김철수"]), "김철수");
+        assert_eq!(f(&["desktop", "design"]), "");
+        assert_eq!(f(&["a", "b"]), "");
+        assert_eq!(f(&[]), "");
+    }
+}
+
 /// A contact entry (protocol 4.4). Accounts that are not active come back as removed.
 pub fn contact(
     c: &Connection,
@@ -373,6 +435,8 @@ pub fn contact(
         "account": account,
         "username": username,
         "name": name,
+        // For lists of people: does not change with the device they use.
+        "display": display_name(c, account),
         "departments": departments_of(c, account),
         "status": best,
         "online": best != "offline",

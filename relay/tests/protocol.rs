@@ -1614,6 +1614,31 @@ async fn chat_rooms_keep_history_on_the_server() {
     assert_eq!(other.req(get).await["code"], "not_found");
     assert!(!r.server.dir.join("chat/msg00003").exists());
 
+    // Deleting the room for oneself: gone on all of one's devices, there for the others,
+    // and back with the next message only.
+    a.req(json!({ "t": "account_name", "name": "Ann Lee" })).await;
+    assert_eq!(b.req(json!({ "t": "room_clear", "room": room })).await["t"], "ok");
+    assert_eq!(b.wait_event("room_cleared").await["room"], room);
+    let v = mine(&b.req(json!({ "t": "rooms" })).await, &room).unwrap();
+    assert!(v["last"].is_null() && v["unread"] == 0, "{v}");
+    assert!(v["members"].as_array().unwrap().iter().any(|m| m["name"] == "Ann Lee"), "{v}");
+    assert_eq!(b.req(json!({ "t": "chat_history", "room": room })).await["list"], json!([]));
+    assert!(!a.req(json!({ "t": "chat_history", "room": room })).await["list"].as_array().unwrap().is_empty());
+    let back = a.req(say(&room, "msg00004", "after")).await;
+    let h = b.req(json!({ "t": "chat_history", "room": room })).await;
+    assert_eq!((h["list"].as_array().unwrap().len(), h["list"][0]["id"].clone()), (1, back["msg"]["id"].clone()));
+    // An own name for the room is nobody else's business.
+    a.req(json!({ "t": "room_alias", "room": d["room"]["id"], "name": "Bobby" })).await;
+    assert_eq!(mine(&a.req(json!({ "t": "rooms" })).await, &d["room"]["id"]).unwrap()["alias"], "Bobby");
+    assert_eq!(mine(&b.req(json!({ "t": "rooms" })).await, &d["room"]["id"]).unwrap()["alias"], "");
+    // What everyone deleted is not kept.
+    a.req(say(&d["room"]["id"], "msg00005", "between us")).await;
+    for x in [&mut a, &mut b] {
+        x.req(json!({ "t": "room_clear", "room": d["room"]["id"] })).await;
+    }
+    let left: i64 = r.server.unmigrated().db().query_row("SELECT COUNT(*) FROM chat WHERE room = ?1", [d["room"]["id"].as_str()], |x| x.get(0)).unwrap();
+    assert_eq!(left, 0);
+
     // Leaving.
     assert_eq!(c.req(json!({ "t": "room_leave", "room": room })).await["t"], "ok");
     assert_eq!(c.req(json!({ "t": "chat_history", "room": room })).await["code"], "not_found");
