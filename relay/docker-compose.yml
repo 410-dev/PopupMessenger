@@ -20,6 +20,12 @@ services:
       TLS_NAMES: "localhost"
       # TLS_CERT: /certs/fullchain.pem
       # TLS_KEY: /certs/privkey.pem
+      # Push notifications for phones (README.md). Mount the key files read-only:
+      # - ./secrets:/secrets:ro
+      # PUSH_FCM_KEY: /secrets/firebase.json
+      # PUSH_APNS_KEY: /secrets/AuthKey.p8
+      # PUSH_APNS_KEY_ID: ABC123DEFG
+      # PUSH_APNS_TEAM_ID: ABC123DEFG
 
 volumes:
   relay-data:

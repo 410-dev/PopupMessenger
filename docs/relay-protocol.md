@@ -62,6 +62,8 @@ PopupMessenger의 선택적 셀프호스팅 릴레이 서버와 클라이언트 
 | `unknown_user` | 받는 사람이 이 서버에 없음 |
 | `quota` | 서버 또는 계정의 저장 공간이 부족함 |
 | `not_found` | 보관함에 없는 쪽지 (만료 포함) |
+| `rekey` | 채팅(E2EE): 방의 새 키를 먼저 만들어야 함 (11.4) |
+| `epoch` | 채팅(E2EE): 다른 기기가 먼저 그 번호의 키를 만듦 (11.4) |
 | `unknown_tenancy` | `hello`: 이 서버에 없는 Tenancy ID (8절) |
 | `unsupported` | 다른 서버의 주소: 정책은 허용하지만 서버 간 전송을 아직 지원하지 않음 (9.3) |
 
@@ -82,7 +84,8 @@ PopupMessenger의 선택적 셀프호스팅 릴레이 서버와 클라이언트 
   "block_direct_outsiders": false,
   "encryption": "tls",
   "retention_hours": { "text": 168, "files": 24 },
-  "contacts": "all"
+  "contacts": "all",
+  "chat": { "enabled": true, "text_days": 0, "files_days": 30 }
 }
 ```
 
@@ -99,6 +102,8 @@ PopupMessenger의 선택적 셀프호스팅 릴레이 서버와 클라이언트 
 | `retention_hours.text` | 1 ~ 87600 시간 | 맡긴 쪽지(본문)를 지우기까지의 시간 |
 | `retention_hours.files` | 1 ~ 87600 시간 | 맡긴 첨부파일을 지우기까지의 시간. 실제로는 `text`보다 길어지지 않음. 파일만 먼저 만료되면 본문만 전달하고 "보관 기간 만료"로 표시 |
 | `contacts` | `"all"` \| `"lookup"` | `all`: 연락처에 모든 사용자가 보임. `lookup`: 주고받은 적이 있거나 직접 찾은(4.5) 사용자만 보임. 사용자가 많은 공개 서버용 |
+| `chat.enabled` | bool | 채팅방(11절)을 쓸 수 있는지. 이 필드가 없는 서버에는 채팅이 없음 |
+| `chat.text_days` / `chat.files_days` | 0 ~ 3650 일 | 채팅 메시지와 그 첨부를 보관하는 기간. 0은 무기한. 첨부는 메시지보다 오래 남지 않음 |
 
 암호화 단계:
 
@@ -128,15 +133,17 @@ PopupMessenger의 선택적 셀프호스팅 릴레이 서버와 클라이언트 
 → { "t": "hello", "rid": "1", "proto": 1, "app": "0.2.0", "tenancy": "example" }
 ← { "t": "hello", "rid": "1", "proto": 1,
     "server": { "id": "<서버 고유 ID>", "name": "사내 릴레이", "version": "0.1.0", "domain": "relay.example.com" },
-    "tenancy": { "id": "example", "name": "Example Inc." },
-    "features": ["device_target", "hold", "tenancy", "address", "departments"],
+    "tenancy": { "id": "example", "name": "Example Inc.", "sso": true },
+    "push": ["fcm"],
+    "features": ["device_target", "hold", "tenancy", "address", "departments", "chat", "app_login"],
     "policy": { … } }
 ```
 
 `features`는 같은 프로토콜 버전 안에서 나중에 더해진 기능입니다(없으면 그 기능이 없는 서버).
 `device_target`: send의 `to`에 기기 하나를 지정할 수 있음(4.6). `hold`: 릴레이 수신 설정(4.10).
 `tenancy`: `hello`에 Tenancy를 지정할 수 있음(8절). `address`: send의 `to`와 `resolve`에 주소를 쓸 수 있음(9절).
-`departments`: `departments` 요청(9.2).
+`departments`: `departments` 요청(9.2). `chat`: 채팅방(11절). `app_login`: 브라우저로 로그인(4.11). `tenancy.sso`는 이 Tenancy에서
+`app_login`을 쓸 수 있는지, `push`는 서버가 보낼 수 있는 푸시 서비스입니다(12절).
 
 `tenancy`는 접속할 Tenancy ID입니다. 빼면 Unmigrated Tenancy로 접속합니다(8.3). 없는 ID면 `hello` 대신
 `unknown_tenancy` 오류가 옵니다. 정책(`policy`)은 그 Tenancy의 정책입니다. 전송 연결의 `hello`에는 `tenancy`를
@@ -334,6 +341,24 @@ PopupMessenger의 선택적 셀프호스팅 릴레이 서버와 클라이언트 
 오프라인인 동안 서버가 쪽지를 보관해 줄지 정합니다. `allow`: 보관(기본). `device_off`: 이 기기는 보관하지 않음.
 `all_off`: 이 계정의 어느 기기도 보관하지 않음(계정 설정이라 다른 기기에서도 보임). `allow`로 바꾸면 계정 설정과 이 기기 설정을
 모두 켭니다. 바꾸면 연락처가 갱신되고(`event: contact`) 감사 기록에 `relay_receive`가 남습니다. 이미 보관된 쪽지는 그대로입니다.
+
+
+### 4.11 app_login — 브라우저로 로그인 (`app_login` 기능)
+
+비밀번호 없이 SSO로 가입한 사람이 앱에서 로그인하는 방법입니다. `hello` 다음에 `login` 대신 보내며, 응답 하나를 받으면 연결이 끝납니다.
+
+```json
+→ { "t": "app_login", "rid": "2", "name": "DEV-PC-01" }
+← { "t": "app_login", "rid": "2", "url": "https://…/sso/login?tenancy=example&app=…", "code": "k7mq-x2vd-9hpt",
+    "poll": "<비밀값>", "expires": 1767700000000 }
+
+→ { "t": "app_login", "rid": "2", "poll": "<비밀값>" }           // 새 연결로, 최대 25초 기다림
+← { "t": "app_login", "rid": "2", "pending": true }              // 아직: 다시 물어봄
+← { "t": "app_login", "rid": "2", "user": "hong", "pass": "<일회용 기기 연결 코드>" }
+```
+
+- 앱은 `url`을 브라우저로 열고 `code`를 화면에 보여 줍니다. 사용자는 브라우저에서 로그인한 뒤, 기기 이름과 같은 코드가 보이는지 확인하고 허용합니다. 다른 사람이 보낸 링크로 그 사람의 기기를 추가하지 않게 하려는 확인입니다.
+- 받은 `user`와 `pass`로 평소처럼 `login`합니다(4.2). 거부하면 `auth_failed`, 만료되면 `not_found`입니다. 답은 2분 동안 다시 물어볼 수 있습니다.
 
 ---
 
@@ -541,3 +566,82 @@ Authorization: Bearer pm.example.0a1b2c3d4e5f6789.xxxxxxxx
 curl -s https://relay.example.com/api/v1/send -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' -d '{"to":["kim"],"text":"빌드 끝"}'
 ```
+
+---
+
+## 11. 채팅방 (`chat` 기능)
+
+쪽지는 받을 때까지만 서버에 있지만, 채팅은 정책의 `chat` 보관 기간 동안 서버에 남고 참여자의 모든 기기가 같은 대화를 봅니다.
+참여자는 이 Tenancy의 계정이며, 방 하나에 200명까지입니다. 나중에 초대된 사람도 이전 대화를 모두 볼 수 있습니다.
+
+### 11.1 방
+
+요청은 모두 제어 연결로 보냅니다.
+
+| 요청 | 설명 |
+|---|---|
+| `rooms` | 참여한 방 전체: `{ "list": [방, …] }` |
+| `room_create` `{kind, members, name}` | `kind`가 `direct`면 1:1(두 사람 사이에 하나뿐이며, 이미 있으면 그 방을 돌려줌. `members`가 비면 나와의 채팅), 아니면 `group`. 응답 `{ "t": "room", "room": 방 }` |
+| `room_invite` `{room, members}` | 참여자 누구나 초대할 수 있음 (그룹만) |
+| `room_leave` `{room}` / `room_rename` `{room, name}` | 그룹만. 이름을 새 키로 다시 암호화할 때는 `"quiet": true`로 안내 메시지를 남기지 않음 |
+| `room_mute` `{room, on}` | 내 모든 기기에서 이 방의 알림 끄기 |
+
+```json
+{ "id": "…", "kind": "group", "name": "배포 준비", "members": [ { "account": "…", "username": "kim", "name": "김철수", "read": 41 } ],
+  "rev": 43, "read": 40, "unread": 2, "muted": false, "epoch": 1, "rekey": false,
+  "last": { …메시지… }, "created": 1767…, "created_by": "<계정 ID>" }
+```
+
+- `rev`: 방에서 무엇이든 바뀔 때마다 1씩 커지는 번호. `read`: 그 사람이 읽은 마지막 메시지의 `seq`. E2EE Tenancy의 `name`은 11.4의 암호문입니다.
+- 이벤트: `room`(방이 생기거나 바뀜), `room_gone`(나감), `chat`(메시지가 생기거나 지워짐), `chat_read` `{room, account, read}`, `chat_typing` `{room, account}`, `chat_keys`와 `chat_want`(11.4).
+
+### 11.2 메시지
+
+```json
+→ { "t": "chat_send", "rid": "20", "room": "…", "id": "<클라이언트가 정한 ID, 영문·숫자 8~64자>", "files": [ { "size": 1024 } ], "body": { … } }
+← { "t": "chat_sent", "rid": "20", "msg": { "id": "…", "seq": 44, "rev": 44, "kind": "msg", "from": "<계정>", "from_device": "…",
+      "from_name": "김철수", "ts": 1767…, "body": { … }, "files": [ … ], "files_expired": false, "deleted": false } }
+```
+
+- 첨부가 없으면 제어 연결로, 있으면 전송 연결로 보냅니다. 전송 연결에서는 `ready` 다음에 파일 바이트를 이어 보내고 `chat_sent`를 받습니다.
+- 응답을 못 받아 같은 `id`로 다시 보내면 새로 저장하지 않고 저장된 메시지를 돌려줍니다.
+- 첨부 한도와 저장 공간은 쪽지와 같은 정책을 씁니다. 받기는 전송 연결의 `chat_fetch` `{id, idx}` → `{ "t": "chat_file", "size": … }` + 바이트입니다.
+- `kind`가 `sys`면 안내 메시지입니다: `body.sys`는 `create`, `invite`, `leave`, `rename`, `body.names`는 대상 이름.
+- `chat_delete` `{room, id}`: 내가 보낸 메시지를 모두에게서 지웁니다. 본문과 첨부는 서버에서 지워지고 `deleted: true`만 남습니다.
+- `chat_read` `{room, seq}`, `chat_typing` `{room}`.
+
+### 11.3 기록
+
+`chat_history` `{room, before?, since?, limit?}` → `{ "list": [메시지, …], "more": bool }`
+
+- `before`: 그 `seq`보다 오래된 한 쪽(없으면 가장 최근). `since`: 그 `rev` 이후에 바뀐 것(새 메시지와 지워진 메시지)을 `rev` 순서로.
+- 클라이언트는 마지막으로 반영한 `rev`를 기억합니다. 이벤트의 `rev`가 바로 다음 번호면 그대로 반영하고, 건너뛰었으면 `since`로 받습니다.
+
+### 11.4 종단간 암호화
+
+`encryption`이 `e2ee`이면 본문과 방 이름을 방 키로 암호화합니다. 서버는 참여자, 시각, 크기만 볼 수 있습니다.
+
+```json
+"body": { "enc": "room-xchacha20poly1305-v1", "epoch": 1, "nonce": "<base64>", "data": "<base64: {text, names, reply, fk} JSON>" }
+```
+
+- 방 키는 번호(`epoch`)가 붙은 무작위 32바이트입니다. `data`의 AAD는 `방|epoch|메시지 ID|보낸 계정|보낸 기기`입니다. 첨부는 메시지마다 만든 `fk`로 4.8과 같은 방식으로 암호화합니다. 방 이름의 AAD는 `방|epoch|name`입니다.
+- 기기마다 포장된 키는 `<포장한 기기의 공개키>.<base64>`입니다. crypto_box(키 ‖ `방|epoch`, 받는 기기 공개키, 포장한 기기 비밀키)이며, 받는 쪽은 이미 아는 기기라면 공개키가 같은지 확인합니다.
+- `chat_key_put` `{room, epoch, create, keys: {기기: 포장}}`: `create`면 다음 번호의 키를 만듭니다(먼저 만든 쪽이 이기고, 나머지는 `epoch` 오류). 아니면 내가 가진 키를 다른 기기에 나눠 줍니다.
+- `chat_keys` `{room?}`: 내 기기 앞으로 온 키. `chat_missing`: 내가 가진 키가 없는 참여자 기기 목록. `chat_key_drop` `{room, epoch}`: 열 수 없는 키를 지우고 다시 받기.
+- 키가 없는 기기가 접속하면 서버가 다른 참여자에게 `chat_want`를 보내고, 접속해 있는 기기가 키를 나눠 줍니다. 새 기기와 초대된 사람이 이전 대화를 볼 수 있는 이유입니다. 아무도 접속해 있지 않으면 누군가 접속할 때까지 잠긴 메시지로 보입니다.
+- 누가 나가거나 기기가 삭제되면 방에 `rekey`가 켜집니다. 그 뒤에는 새 키를 만들기 전까지 `chat_send`가 `rekey` 오류로 거부됩니다.
+- 한계: 메시지마다 서명하지 않으므로, 서버와 참여자 한 명이 함께 속이면 다른 참여자가 보낸 것처럼 꾸밀 수 있습니다. 모든 기기를 잃으면 이전 대화를 복구할 수 없습니다(다른 참여자의 기기가 키를 나눠 주면 볼 수 있음).
+
+---
+
+## 12. 푸시 알림
+
+```json
+→ { "t": "push_token", "rid": "30", "platform": "fcm" | "apns", "token": "…" }   // 빈 token이면 해제
+← { "t": "ok", "rid": "30" }
+```
+
+서버에 자격 증명이 있을 때만 동작합니다(relay/README.md). 접속해 있지 않은 기기에 쪽지나 채팅이 오면 보냅니다. 방해금지 기기와 알림을 끈 방은 뺍니다.
+Google과 Apple에는 보낸 사람 이름과 "쪽지를 보냈습니다" / "새 메시지를 보냈습니다"만 전달하고, 내용은 보내지 않습니다.
+데이터 필드 `kind`(`note` | `chat`), `tenancy`, `room`으로 앱이 무엇을 열지 정합니다.

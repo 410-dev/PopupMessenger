@@ -127,3 +127,17 @@ DATA_DIR=target/dev-data ADMIN_BIND=127.0.0.1:18080 cargo run
 ```
 
 `45443`은 Windows 동적 포트 범위(49152~65535) 밖으로 골랐습니다. 그 범위는 Hyper-V/WinNAT가 대량으로 예약해 바인딩이 거부될 수 있습니다.
+
+## 푸시 알림 (선택)
+
+앱이 꺼진 휴대폰에 알림을 보냅니다. 앱 쪽 준비는 [mobile/README.md](../mobile/README.md)를 보세요. 환경 변수로 켜고, 없으면 꺼져 있습니다.
+
+| 변수 | 값 |
+|---|---|
+| `PUSH_FCM_KEY` | Firebase 서비스 계정 키(JSON) 파일 경로 |
+| `PUSH_APNS_KEY` | APNs 인증 키(.p8) 파일 경로 |
+| `PUSH_APNS_KEY_ID`, `PUSH_APNS_TEAM_ID` | 키 ID와 팀 ID |
+| `PUSH_APNS_TOPIC` | 앱의 번들 ID (기본 `com.popupmessenger.mobile`) |
+| `PUSH_APNS_SANDBOX` | 개발용으로 서명한 앱이면 `1` |
+
+키 파일은 컨테이너의 `relay` 사용자(uid 10001)가 읽을 수 있어야 합니다. 키가 잘못되면 시작 후 첫 접속 때 로그에 `push: … is off: …`가 남습니다.
