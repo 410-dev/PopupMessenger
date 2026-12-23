@@ -4,7 +4,7 @@ name: build
 on:
   workflow_dispatch:
   push:
-    branches: [main, v0.3]
+    branches: [main]
     paths: ["src-tauri/**", "ui/**", "relay/**", "tests/**", "package*.json", ".github/workflows/build.yml"]
 permissions:
   contents: read

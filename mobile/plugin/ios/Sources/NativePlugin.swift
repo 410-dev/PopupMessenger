@@ -37,20 +37,8 @@ class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate, UNUserNotif
   private func hookAppDelegate() {
     guard let delegate = UIApplication.shared.delegate, let cls: AnyClass = object_getClass(delegate) else { return }
 
-    // "Open in PopupMessenger" on the share sheet. The file may be someone's original,
-    // readable only during this call: copy it.
-    let openSel = NSSelectorFromString("application:openURL:options:")
-    let original = class_getInstanceMethod(cls, openSel).map { method_getImplementation($0) }
-    let open: @convention(block) (AnyObject, UIApplication, NSURL, NSDictionary) -> Bool = { [weak self] me, app, url, options in
-      if url.isFileURL {
-        self?.copyIn(url as URL)
-        return true
-      }
-      guard let original = original else { return false }
-      typealias Open = @convention(c) (AnyObject, Selector, UIApplication, NSURL, NSDictionary) -> Bool
-      return unsafeBitCast(original, to: Open.self)(me, openSel, app, url, options)
-    }
-    class_replaceMethod(cls, openSel, imp_implementationWithBlock(open), "B@:@@@")
+    hookSceneDelegate()
+    (try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil))?.forEach(copyIn)
 
     let got: @convention(block) (AnyObject, UIApplication, NSData) -> Void = { [weak self] _, _, token in
       self?.answerToken((token as Data).map { String(format: "%02x", $0) }.joined())
@@ -59,6 +47,30 @@ class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate, UNUserNotif
     let failed: @convention(block) (AnyObject, UIApplication, NSError) -> Void = { [weak self] _, _, _ in self?.answerToken("") }
     class_replaceMethod(cls, NSSelectorFromString("application:didFailToRegisterForRemoteNotificationsWithError:"), imp_implementationWithBlock(failed), "v@:@@")
     if pushEnabled { UNUserNotificationCenter.current().delegate = self }
+  }
+
+  /// "Open in PopupMessenger" on the share sheet. The file may be someone's original,
+  /// readable only during this call: copy it. A file that starts the app arrives before
+  /// this is in place, and nobody passes it on; its copy waits in the inbox.
+  private func hookSceneDelegate() {
+    guard let cls: AnyClass = UIApplication.shared.connectedScenes.compactMap({ $0.delegate }).first.flatMap({ object_getClass($0) }) else { return }
+    let sel = NSSelectorFromString("scene:openURLContexts:")
+    let original = class_getInstanceMethod(cls, sel).map { method_getImplementation($0) }
+    let open: @convention(block) (AnyObject, UIScene, NSSet) -> Void = { [weak self] me, scene, contexts in
+      let urls = contexts.compactMap { ($0 as? UIOpenURLContext)?.url }
+      if !urls.isEmpty && urls.allSatisfy({ $0.isFileURL }) {
+        urls.forEach { self?.copyIn($0) }
+      } else if let original = original {
+        typealias Open = @convention(c) (AnyObject, Selector, UIScene, NSSet) -> Void
+        unsafeBitCast(original, to: Open.self)(me, sel, scene, contexts)
+      }
+    }
+    class_replaceMethod(cls, sel, imp_implementationWithBlock(open), "v@:@@")
+  }
+
+  /// iOS puts its copies of shared files here.
+  private var inbox: URL {
+    FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Inbox")
   }
 
   private func copyIn(_ url: URL) {
@@ -70,6 +82,8 @@ class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate, UNUserNotif
       try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
       try FileManager.default.copyItem(at: url, to: to)
       sharedFiles.append(to.path)
+      // iOS's own copy is not needed any more.
+      if url.resolvingSymlinksInPath().path.hasPrefix(inbox.resolvingSymlinksInPath().path + "/") { try? FileManager.default.removeItem(at: url) }
       tellPage()
     } catch {
       NSLog("PopupMessenger: cannot read the shared file: \(error)")
