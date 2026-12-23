@@ -77,6 +77,8 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
 
     private val sharedFiles = ArrayList<String>()
     private var sharedText = ""
+    /** Shared files that could not be read. */
+    private var unread = 0
     private var tapped: JSObject? = null
     /** Copies being made; `takeLaunch` waits for them. */
     private var copying: Thread? = null
@@ -115,7 +117,10 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
         val previous = copying
         copying = Thread {
             previous?.join()
-            for (uri in uris) copyIn(uri)?.let { synchronized(sharedFiles) { sharedFiles.add(it) } }
+            for (uri in uris) {
+                val path = copyIn(uri)
+                synchronized(sharedFiles) { if (path != null) sharedFiles.add(path) else unread++ }
+            }
         }.also { it.start() }
     }
 
@@ -150,6 +155,8 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
             synchronized(sharedFiles) {
                 out.put("files", JSONArray(sharedFiles))
                 out.put("text", sharedText)
+                out.put("failed", unread)
+                unread = 0
                 sharedFiles.clear()
                 sharedText = ""
             }

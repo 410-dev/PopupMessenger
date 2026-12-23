@@ -253,8 +253,10 @@ pub fn open_toast(app: &AppHandle, view: Value) {
         let b = WebviewWindowBuilder::new(&app, "toast", WebviewUrl::App("index.html".into()))
             .title("PopupMessenger")
             .inner_size(W, H)
+            // Not `resizable(false)`: GTK then makes the window at least 200 high.
+            .min_inner_size(W, H)
+            .max_inner_size(W, H)
             .decorations(false)
-            .resizable(false)
             .skip_taskbar(true)
             .always_on_top(true)
             .focused(false)

@@ -287,7 +287,12 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   }
 
   const take = (p) => { msgs = p.msgs; more = p.more; loaded = loaded || p.loaded; pending = pending.filter((x) => !msgs.some((y) => y.id === x.id)); };
-  async function reload() { take(await invoke('chat_messages', { conn, room: id })); }
+  async function reload() {
+    const had = msgs[msgs.length - 1]?.seq || 0;
+    take(await invoke('chat_messages', { conn, room: id }));
+    // Who has just written is no longer typing.
+    for (const m of msgs) if (m.seq > had && typing.has(m.from)) { clearTimeout(typing.get(m.from)); typing.delete(m.from); drawTyping(); }
+  }
   let loading = false;
   async function older() {
     if (loading || !more || !usable()) return;
@@ -322,7 +327,6 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   /** The page calls this after reloading `Chat`. */
   async function refresh() {
     room = Chat.room(conn, id) || room;
-    for (const t of typing.values()) if (!room) clearTimeout(t);
     if (loaded) await reload().catch(() => {});
     else await open();
     drawHead();
@@ -361,7 +365,6 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   requestAnimationFrame(grow);
   return {
     el, conn, id, refresh, addFiles,
-    typed: (list) => { for (const m of list) typing.delete(m); },
     focus: () => { if (!ChatHost.touch) ta.focus(); look(); },
     close: () => {
       closed = true;

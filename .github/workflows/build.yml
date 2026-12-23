@@ -1,0 +1,87 @@
+# Desktop installers for Windows and Linux. macOS and Android are built on a Mac
+# (src-tauri/build-macos.sh, mobile/build-android-mac.sh).
+name: build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, v0.3]
+    paths: ["src-tauri/**", "ui/**", "relay/**", "tests/**", "package*.json", ".github/workflows/build.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci
+      - run: cargo test
+        working-directory: src-tauri
+      - run: ./src-tauri/build-windows.ps1
+        shell: pwsh
+      - name: Start it and look at the main window
+        shell: pwsh
+        env: { POPUPMESSENGER_PROFILE: smoke, POPUPMESSENGER_CDP_PORT: "9222" }
+        run: |
+          Start-Process src-tauri/target/release/popup-messenger.exe
+          Start-Sleep 20
+          node tests/smoke-cdp.mjs 9222 smoke-windows.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+            smoke-windows.png
+          if-no-files-found: error
+  linux:
+    # The oldest supported system: an AppImage runs on this glibc and newer.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libfuse2 xvfb imagemagick fonts-noto-cjk dbus-x11
+      - run: npm ci
+      - run: src-tauri/build-linux.sh
+      - name: Install the package, start it and look at the screen
+        run: |
+          sudo apt-get install -y ./src-tauri/target/release/bundle/deb/*.deb
+          POPUPMESSENGER_PROFILE=smoke xvfb-run -s "-screen 0 1200x800x24" dbus-run-session bash -c 'popup-messenger & sleep 15; import -window root smoke-linux.png; pgrep -f PopupMessenger'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
+            smoke-linux.png
+          if-no-files-found: error
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: relay }
+      - run: cargo test
+        working-directory: relay
+  layout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
+      - run: npm i --no-save playwright@1.55.0 && npx playwright install --with-deps chromium
+      - run: node tests/ui/desktop.mjs ui-shots/desktop
+      - run: node tests/ui/mobile.mjs ui-shots/mobile
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: layout, path: ui-shots }

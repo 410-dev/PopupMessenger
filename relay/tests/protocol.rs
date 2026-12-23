@@ -1768,10 +1768,12 @@ async fn apps_sign_in_through_a_browser() {
     });
     assert_eq!(st, 200);
     let got = got.1;
+    assert_eq!(ask(poll.clone()).await.1, got, "told again: the first answer may have been lost");
     assert_eq!(got["user"], "sara", "{got}");
     let (_, l) = ask(login("sa2", Some(("sara", got["pass"].as_str().unwrap())))).await;
     assert_eq!(l["username"], "sara", "{l}");
-    assert_eq!(ask(poll).await.1["code"], "not_found", "told once");
+    let (_, l) = ask(login("sa3", Some(("sara", got["pass"].as_str().unwrap())))).await;
+    assert_eq!(l["code"], "auth_failed", "adds one device: {l}");
 
     let (_, a) = ask(begin).await;
     let path = format!("/api/me/app-login/{}", a["code"].as_str().unwrap().replace('-', ""));

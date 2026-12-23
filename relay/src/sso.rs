@@ -46,6 +46,8 @@ const COOKIE: &str = "relay_sso";
 const FLOW_MS: i64 = 15 * 60_000;
 const MAX_FLOWS: usize = 10_000;
 const CODE_MS: i64 = 10 * 60_000;
+/// How long an app may ask for the answer to its sign-in.
+const ANSWER_MS: i64 = 2 * 60_000;
 const MAX_ANSWER: usize = 1024 * 1024;
 
 /// What happens when someone without an account here signs in.
@@ -331,8 +333,13 @@ pub async fn login(State(server): State<Arc<Server>>, Extension(c): Extension<Co
         }
         return to(&format!("{}/sso/login?tenancy={}&again=1&app={app}", conf.base, tn.id), &[]);
     }
-    match begin(&server, &tn, None, app).await {
+    match begin(&server, &tn, None, app.clone()).await {
         Ok((url, browser)) => to(&url, &[browser_cookie(&browser, sec)]),
+        // Someone signing in an app can still do so with their password.
+        Err(f) if !app.is_empty() => {
+            eprintln!("sso: {}: {}", f.code, f.detail);
+            to(&format!("/?sso={}&app={app}", f.code), &[browser_cookie("", sec)])
+        }
         Err(f) => failed(f, sec),
     }
 }
@@ -650,14 +657,14 @@ pub async fn app_wait(server: &Server, tn: &Tenant, poll: &str) -> Result<Value,
         tokio::pin!(changed);
         changed.as_mut().enable(); // before looking, so no answer is missed
         {
-            let mut m = server.app_logins.live();
-            let code = m.iter().find(|(_, a)| a.poll == hash && a.tenancy == tn.id).map(|(c, _)| c.clone());
-            let code = code.ok_or_else(|| perr("not_found", "로그인 요청이 만료되었습니다. 다시 시도하세요"))?;
-            if m[&code].answer.is_some() {
-                return match m.remove(&code).and_then(|a| a.answer).flatten() {
-                    Some((user, pass)) => Ok(json!({ "t": "app_login", "user": user, "pass": pass })),
-                    None => Err(perr("auth_failed", "브라우저에서 로그인을 거부했습니다")),
-                };
+            // The answer stays until it expires: a phone behind its browser may have lost
+            // the connection it was first given on. The code in it works once anyway.
+            let m = server.app_logins.live();
+            let a = m.values().find(|a| a.poll == hash && a.tenancy == tn.id);
+            match &a.ok_or_else(|| perr("not_found", "로그인 요청이 만료되었습니다. 다시 시도하세요"))?.answer {
+                Some(Some((user, pass))) => return Ok(json!({ "t": "app_login", "user": user, "pass": pass })),
+                Some(None) => return Err(perr("auth_failed", "브라우저에서 로그인을 거부했습니다")),
+                None => {}
             }
         }
         if tokio::time::timeout_at(deadline, changed).await.is_err() {
@@ -693,6 +700,7 @@ pub async fn app_answer(State(server): State<Arc<Server>>, me: Me, Path(code): P
         me.tn.device_codes.lock().unwrap().insert(me.account.clone(), (store::sha256_hex(pass.as_bytes()), until));
         (me.username.clone(), pass)
     }));
+    a.expires = now_ms() + ANSWER_MS;
     let detail = format!("{} from {}: {}", a.name, a.ip, if r.allow { "allowed" } else { "refused" });
     drop(m);
     store::audit_for(&me.tn.db(), &format!("user:{}", me.username), "app_login", &detail, &me.account);

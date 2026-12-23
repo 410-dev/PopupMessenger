@@ -197,3 +197,4 @@ button.chip { gap: 5px; padding: 0 14px 0 10px; border: 1px dashed var(--bd); ba
 #toast { position: fixed; left: 50%; bottom: calc(var(--bottom) + var(--kb, 0px) + 84px); transform: translateX(-50%); z-index: 50; pointer-events: none;
   background: #22262c; color: #fff; padding: 11px 18px; border-radius: 14px; font-size: 14px; width: max-content; max-width: calc(100vw - 40px); text-align: center; overflow-wrap: anywhere; opacity: 0; transition: opacity .2s; }
 #toast.on { opacity: 1; }
+.row .t1 .mu.cut { flex-shrink: 20; }

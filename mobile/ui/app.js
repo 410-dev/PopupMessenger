@@ -813,6 +813,7 @@ async function takeLaunch() {
       for (let i = 0; i < 20 && !Chat.room(c?.id, v.open.room); i++) { await new Promise((f) => setTimeout(f, 400)); await Chat.load(); }
       if (Chat.room(c?.id, v.open.room)) openRoom(c.id, v.open.room);
     } else if (v.open) { S.tab = 'notes'; S.box = 'in'; drawMain(); }
+    if (v.failed) toast(`공유한 파일 ${v.failed}개를 읽을 수 없습니다`);
     if (v.files?.length || v.text) shareTo(v.files || [], v.text || '');
   } catch (e) { toast(errText(e)); }
   launching = false;

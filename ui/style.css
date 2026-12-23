@@ -227,3 +227,4 @@ label.check small { display: block; color: var(--mu); font-size: 12px; }
 .corner { flex: 1; display: flex; align-items: center; gap: 12px; padding: 0 8px 0 16px; border: 1px solid var(--bd); background: var(--raise); cursor: pointer; }
 .corner .main { flex: 1; min-width: 0; }
 .corner .two { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: var(--mu); }
+.row .t1 .mu.cut { flex-shrink: 20; }
