@@ -19,3 +19,10 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Called from Rust through JNI, which R8 cannot see: without these the release build
+# crashes at start (NoSuchMethodError: getPluginManager).
+-keep class com.popupmessenger.mobile.** { *; }
+-keep class app.tauri.** { *; }
+-keep @app.tauri.annotation.TauriPlugin public class * { *; }
+-keep @app.tauri.annotation.InvokeArg public class * { *; }
