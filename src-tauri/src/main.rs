@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat;
+mod chat_host;
 mod e2ee;
 mod net;
 mod relay;
@@ -59,6 +61,7 @@ async fn save_settings(app: AppHandle, s: Settings) -> Result<(), String> {
             name: if name.is_empty() { cur.name.clone() } else { name },
             download_dir: if dir.is_empty() { cur.download_dir.clone() } else { dir.to_string() },
             max_files: s.max_files.clamp(0, 10_000),
+            dblclick: if s.dblclick == "chat" { "chat".into() } else { "note".into() },
             max_file_gb: if s.max_file_gb.is_finite() { s.max_file_gb.clamp(0.0, 1.0e6) } else { cur.max_file_gb },
             scan_span: s.scan_span.clamp(1, 1000),
             ..s
@@ -105,8 +108,8 @@ async fn send_message(
 }
 
 #[tauri::command]
-async fn open_compose(app: AppHandle, to: Vec<String>, files: Vec<String>, reply: Option<String>) {
-    ui::open_compose(&app, to, files, reply);
+async fn open_compose(app: AppHandle, to: Vec<String>, files: Vec<String>, reply: Option<String>, text: Option<String>) {
+    ui::open_compose(&app, to, files, reply, text);
 }
 
 #[tauri::command]
@@ -235,6 +238,11 @@ async fn search_contacts(app: AppHandle, query: String) -> Value {
     json!({ "relay": relay, "servers": servers, "results": out })
 }
 
+#[tauri::command]
+fn people(app: AppHandle) -> Vec<Value> {
+    relay::people(&app)
+}
+
 /// Departments of every relay connection with their members' devices.
 #[tauri::command]
 fn departments(app: AppHandle) -> Vec<Value> {
@@ -248,18 +256,34 @@ async fn relay_resolve(app: AppHandle, address: String) -> Result<Value, String>
 }
 
 #[tauri::command]
-async fn open_search(app: AppHandle) {
-    ui::open_search(&app);
+async fn open_main(app: AppHandle, tab: String, focus: Option<Value>) {
+    ui::open_main(&app, &tab, focus.unwrap_or_default());
+}
+
+#[tauri::command]
+async fn open_room(app: AppHandle, conn: String, room: String) {
+    ui::open_room(&app, &conn, &room);
+}
+
+/// Which chat room this window shows while it has the focus: no notifications for it.
+#[tauri::command]
+fn chat_viewing(st: State<AppState>, window: tauri::WebviewWindow, conn: String, room: String) {
+    let mut v = st.viewing.lock().unwrap();
+    if room.is_empty() {
+        v.remove(window.label());
+    } else {
+        v.insert(window.label().to_string(), (conn, room));
+    }
+}
+
+#[tauri::command]
+fn set_status(app: AppHandle, status: state::Status) {
+    tray::set_status(&app, status);
 }
 
 fn groups_changed(app: &AppHandle) {
     tray::refresh(app);
     let _ = app.emit("groups", ());
-}
-
-#[tauri::command]
-async fn open_groups(app: AppHandle) {
-    ui::open_groups(&app);
 }
 
 #[tauri::command]
@@ -439,6 +463,22 @@ async fn relay_join(
     relay::join(&app, &url, tls, &fingerprint, &tenancy, &mode, &user, &pass).await
 }
 
+/// Starts signing in through the browser, which this opens (relay_io::app_login).
+#[tauri::command]
+async fn relay_sso(app: AppHandle, url: String, tls: bool, fingerprint: String, tenancy: String) -> Result<Value, String> {
+    let name = app.state::<AppState>().host.clone();
+    let r = relay_io::app_login(&url, tls, &fingerprint, &tenancy, &name, None).await?;
+    use tauri_plugin_opener::OpenerExt;
+    app.opener().open_url(r["url"].as_str().unwrap_or(""), None::<&str>).map_err(|e| e.to_string())?;
+    Ok(r)
+}
+
+/// Waits a while for the browser: {user, pass} for `relay_join`, or {pending}.
+#[tauri::command]
+async fn relay_sso_wait(url: String, tls: bool, fingerprint: String, tenancy: String, poll: String) -> Result<Value, String> {
+    relay_io::app_login(&url, tls, &fingerprint, &tenancy, "", Some(&poll)).await
+}
+
 #[tauri::command]
 async fn relay_disconnect(app: AppHandle, id: String) {
     relay::disconnect(&app, &id).await;
@@ -476,7 +516,7 @@ fn main() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             let files = shell::files_from_args(&argv, &cwd);
             if files.is_empty() {
-                ui::open_inbox(app);
+                ui::open_main(app, "", Value::Null);
             } else {
                 shell::queue_files(app, files);
             }
@@ -501,12 +541,15 @@ fn main() {
             groups,
             save_group,
             delete_group,
-            open_groups,
+            open_main,
+            open_room,
+            chat_viewing,
+            set_status,
             forget_peer,
             search_contacts,
+            people,
             departments,
             relay_resolve,
-            open_search,
             open_picker,
             open_message,
             open_settings,
@@ -530,10 +573,28 @@ fn main() {
             relay_hold,
             relay_probe,
             relay_join,
+            relay_sso,
+            relay_sso_wait,
             relay_disconnect,
             relay_reconnect,
             relay_accept_keys,
-            open_relay_setup
+            open_relay_setup,
+            chat::chat_status,
+            chat::chat_rooms,
+            chat::chat_open,
+            chat::chat_messages,
+            chat::chat_older,
+            chat::chat_create,
+            chat::chat_rename,
+            chat::chat_invite,
+            chat::chat_leave,
+            chat::chat_mute,
+            chat::chat_read,
+            chat::chat_typing,
+            chat::chat_delete,
+            chat::chat_send,
+            chat::chat_file,
+            chat::chat_picture
         ])
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::Destroyed = e {
@@ -559,6 +620,7 @@ fn main() {
                 None => app.path().download_dir().map(|d| d.join("PopupMessenger")).unwrap_or_else(|_| dir.join("received")),
             };
             let (tcp, udp, port) = net::bind().ok_or("55000~65500 범위에 사용 가능한 포트가 없습니다")?;
+            app.manage(chat::Chat::load(&dir));
             app.manage(AppState::new(dir, port, settings, dl));
             app.state::<AppState>().save_settings();
 
@@ -568,15 +630,23 @@ fn main() {
             net::start(h.clone(), tcp, udp);
             relay::rebuild_peers(&h);
             relay::start(h.clone());
-            shell::queue_files(&h, shell::files_from_args(&args, &cwd));
+            let files = shell::files_from_args(&args, &cwd);
+            // Started at login, it waits in the tray; started by hand, it opens.
+            if files.is_empty() && !args.iter().any(|a| a == "--autostart") {
+                ui::open_main(&h, "", Value::Null);
+            }
+            shell::queue_files(&h, files);
             ui::warm(&h);
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("failed to start PopupMessenger")
         .run(|_app, e| match e {
-            // Tray-only app: closing the last window must not quit.
+            // Closing the last window leaves the app in the tray.
             RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            // macOS: the Dock icon, or opening the app again.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { has_visible_windows: false, .. } => ui::open_main(_app, "", Value::Null),
             // macOS: files/folders handed over by LaunchServices ("Open With", drop on the app).
             #[cfg(target_os = "macos")]
             RunEvent::Opened { urls } => {

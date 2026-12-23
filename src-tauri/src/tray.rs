@@ -3,7 +3,7 @@ use crate::{net, ui};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, IconMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
 const TRAY: &str = "main";
 /// Recipients shown directly in the tray menu; the rest go behind "더보기".
@@ -84,7 +84,10 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         (s.notify, s.status)
     };
 
+    let chats = crate::chat::unread(app);
     let m = Menu::new(app)?;
+    m.append(&MenuItem::with_id(app, "open", "PopupMessenger 열기", true, None::<&str>)?)?;
+    m.append(&PredefinedMenuItem::separator(app)?)?;
     let item = |s: Status| CheckMenuItem::with_id(app, format!("st:{}", s.label()), s.label(), true, status == s, None::<&str>);
     let (on, dnd, off) = (item(Status::Online)?, item(Status::Dnd)?, item(Status::Offline)?);
     m.append(&Submenu::with_items(app, format!("상태: {}", status.label()), true, &[&on, &dnd, &off])?)?;
@@ -115,6 +118,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     m.append(&MenuItem::with_id(app, "search", "연락처 검색…", true, None::<&str>)?)?;
     let inbox = if unread > 0 { format!("받은 쪽지 ({unread})") } else { "받은 쪽지".into() };
     m.append(&MenuItem::with_id(app, "inbox", inbox, true, None::<&str>)?)?;
+    let chat = if chats > 0 { format!("채팅 ({chats})") } else { "채팅".into() };
+    m.append(&MenuItem::with_id(app, "chat", chat, true, None::<&str>)?)?;
     m.append(&CheckMenuItem::with_id(app, "notify", "알림 팝업", true, notify, None::<&str>)?)?;
     m.append(&MenuItem::with_id(app, "scan", "다시 탐색", true, None::<&str>)?)?;
     m.append(&MenuItem::with_id(app, "settings", "설정…", true, None::<&str>)?)?;
@@ -145,14 +150,29 @@ pub fn refresh(app: &AppHandle) {
         }
         let st = a.state::<AppState>();
         let unread = st.unread();
+        let chats = crate::chat::unread(&a);
         let status = st.settings.lock().unwrap().status;
-        let _ = tray.set_icon(Some(icon(status, unread > 0)));
+        let _ = tray.set_icon(Some(icon(status, unread > 0 || chats > 0)));
         let mut tip = format!("PopupMessenger - {}", status.label());
         if unread > 0 {
             tip.push_str(&format!(" · 안 읽은 쪽지 {unread}개"));
         }
+        if chats > 0 {
+            tip.push_str(&format!(" · 안 읽은 채팅 {chats}개"));
+        }
         let _ = tray.set_tooltip(Some(tip));
     });
+}
+
+/// Changes the presence others see.
+pub fn set_status(app: &AppHandle, status: Status) {
+    let st = app.state::<AppState>();
+    st.settings.lock().unwrap().status = status;
+    st.save_settings();
+    st.scan.notify_one(); // announce the new status right away
+    crate::relay::announce(app);
+    refresh(app);
+    let _ = app.emit("status", ());
 }
 
 fn on_menu(app: &AppHandle, id: &str) {
@@ -160,8 +180,10 @@ fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "inbox" => ui::open_inbox(app),
         "more" => ui::open_picker(app, vec![]),
-        "groups" => ui::open_groups(app),
-        "search" => ui::open_search(app),
+        "open" => ui::open_main(app, "", serde_json::Value::Null),
+        "chat" => ui::open_main(app, "chat", serde_json::Value::Null),
+        "groups" => ui::open_main(app, "groups", serde_json::Value::Null),
+        "search" => ui::open_main(app, "people", "search".into()),
         "settings" => ui::open_settings(app),
         "scan" => {
             st.scan.notify_one();
@@ -188,15 +210,11 @@ fn on_menu(app: &AppHandle, id: &str) {
         s if s.starts_with("st:") => {
             let status = [Status::Online, Status::Dnd, Status::Offline].into_iter().find(|x| s[3..] == *x.label());
             if let Some(status) = status {
-                st.settings.lock().unwrap().status = status;
-                st.save_settings();
-                st.scan.notify_one(); // announce the new status right away
-                crate::relay::announce(app);
-                refresh(app);
+                set_status(app, status);
             }
         }
         s if s.starts_with("g:") => ui::open_group_compose(app, &s[2..]),
-        s if s.starts_with("p:") => ui::open_compose(app, vec![s[2..].to_string()], vec![], None),
+        s if s.starts_with("p:") => ui::open_compose(app, vec![s[2..].to_string()], vec![], None, None),
         _ => {}
     }
 }

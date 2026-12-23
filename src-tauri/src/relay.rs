@@ -82,7 +82,7 @@ impl RelayConfig {
         if self.tenancy.is_empty() { UNMIGRATED } else { &self.tenancy }
     }
 
-    fn has(&self, feature: &str) -> bool {
+    pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
 
@@ -140,6 +140,8 @@ pub struct Link {
     session: Mutex<Option<String>>,
     out: Mutex<Option<mpsc::UnboundedSender<Value>>>,
     waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    /// Chat events, handled one after the other (chat.rs).
+    chat: Mutex<Option<mpsc::UnboundedSender<Value>>>,
     rid: AtomicU64,
     /// Reconnect requested or the connection was removed.
     wake: Notify,
@@ -166,7 +168,7 @@ impl Link {
         self.session.lock().unwrap().is_some()
     }
 
-    fn policy(&self) -> Value {
+    pub fn policy(&self) -> Value {
         self.cfg.lock().unwrap().policy.clone()
     }
 }
@@ -249,7 +251,7 @@ impl Relay {
 
     /// The tenancy's own credentials, else the server's (an account moved out of the
     /// unmigrated tenancy keeps its device secret).
-    fn creds(&self, server: &str, tenancy: &str) -> Option<Creds> {
+    pub fn creds(&self, server: &str, tenancy: &str) -> Option<Creds> {
         let k = self.keyring.lock().unwrap();
         k.get(&cred_key(server, tenancy)).or_else(|| k.get(server)).cloned()
     }
@@ -437,6 +439,7 @@ fn remove(app: &AppHandle, link: &Arc<Link>) {
     st.relay.links.lock().unwrap().retain(|l| !Arc::ptr_eq(l, link));
     st.relay.save(&st.dir);
     link.wake.notify_one();
+    crate::chat::forget(app, &link.id());
     rebuild_peers(app);
     changed(app);
 }
@@ -583,6 +586,7 @@ async fn manager(app: AppHandle, link: Arc<Link>) {
         let r = session(&app, &link).await;
         *link.session.lock().unwrap() = None;
         *link.out.lock().unwrap() = None;
+        *link.chat.lock().unwrap() = None;
         link.waiting.lock().unwrap().clear();
         rebuild_peers(&app); // its contacts now read as offline
         if link.removed.load(Ordering::Relaxed) {
@@ -709,6 +713,17 @@ async fn session(app: &AppHandle, link: &Arc<Link>) -> Stop {
             process_inbox(&a, &l).await;
         });
     }
+    {
+        let (a, id) = (app.clone(), link.id());
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        *link.chat.lock().unwrap() = Some(tx);
+        tauri::async_runtime::spawn(async move {
+            crate::chat::online(&a, &id).await;
+            while let Some(f) = rx.recv().await {
+                crate::chat::event(&a, &id, &f).await;
+            }
+        });
+    }
 
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
@@ -717,7 +732,8 @@ async fn session(app: &AppHandle, link: &Arc<Link>) -> Stop {
             f = read_frame(&mut rd, PING_EVERY * 3) => {
                 let f = match f { Ok(f) => f, Err(e) => break Stop::Net(e) };
                 if f["t"] == "event" {
-                    match f["e"].as_str().unwrap_or("") {
+                    let event = f["e"].as_str().unwrap_or("").to_string();
+                    match event.as_str() {
                         "inbox" => {
                             let (a, l) = (app.clone(), link.clone());
                             tauri::async_runtime::spawn(async move { process_inbox(&a, &l).await });
@@ -730,6 +746,11 @@ async fn session(app: &AppHandle, link: &Arc<Link>) -> Stop {
                             link.cfg.lock().unwrap().policy = f["policy"].clone();
                             st.relay.save(&st.dir);
                             changed(app);
+                        }
+                        e if e.starts_with("chat") || e.starts_with("room") => {
+                            if let Some(tx) = link.chat.lock().unwrap().as_ref() {
+                                let _ = tx.send(f);
+                            }
                         }
                         "kicked" => break Stop::Net(f["reason"].as_str().unwrap_or("서버가 연결을 끊었습니다").to_string()),
                         _ => {}
@@ -758,8 +779,14 @@ async fn session(app: &AppHandle, link: &Arc<Link>) -> Stop {
     stop
 }
 
-/// Sends a request on a control connection and waits for its reply.
-async fn request(link: &Link, mut v: Value) -> Result<Value, String> {
+/// Sends a request on a control connection and waits for its reply; a refusal is `Err`.
+async fn request(link: &Link, v: Value) -> Result<Value, String> {
+    let r = request_raw(link, v).await?;
+    if r["t"] == "err" { Err(err_text(&r)) } else { Ok(r) }
+}
+
+/// Like `request`, with a refusal as the server put it.
+pub async fn request_raw(link: &Link, mut v: Value) -> Result<Value, String> {
     let rid = format!("c{}", link.rid.fetch_add(1, Ordering::Relaxed));
     v["rid"] = json!(rid);
     let (tx, rx) = oneshot::channel();
@@ -770,7 +797,7 @@ async fn request(link: &Link, mut v: Value) -> Result<Value, String> {
         return Err("릴레이 서버에 연결되어 있지 않습니다".into());
     }
     let r = timeout(REQ_TIMEOUT, rx).await.map_err(|_| "서버 응답 시간 초과".to_string())?.map_err(|_| "서버 연결이 끊어졌습니다".to_string())?;
-    if r["t"] == "err" { Err(err_text(&r)) } else { Ok(r) }
+    Ok(r)
 }
 
 /// Tells every relay about a changed name, status or limit.
@@ -809,7 +836,7 @@ pub async fn lookup(app: &AppHandle, link: &Arc<Link>, query: &str) -> Option<St
     Some(acc)
 }
 
-async fn sync_contacts(app: &AppHandle, link: &Arc<Link>) {
+pub async fn sync_contacts(app: &AppHandle, link: &Arc<Link>) {
     let st = app.state::<AppState>();
     let since = link.cfg.lock().unwrap().contacts_since;
     let Ok(r) = request(link, json!({ "t": "contacts", "since": since })).await else { return };
@@ -1051,6 +1078,32 @@ pub fn departments(app: &AppHandle) -> Vec<Value> {
     out
 }
 
+/// The people of every connection, one entry per account, for the main window and chats.
+/// Their devices are peers (`AppState::peers`) under the ids given here.
+pub fn people(app: &AppHandle) -> Vec<Value> {
+    let st = app.state::<AppState>();
+    let me = st.my_id();
+    let mut out = Vec::new();
+    for l in st.relay.links() {
+        let (c, online) = (l.config(), l.online());
+        for (acc, e) in c.contacts.iter().filter(|(_, e)| e["removed"] != true) {
+            let devices: Vec<&Value> = e["devices"].as_array().into_iter().flatten().map(|d| &d["id"]).filter(|d| **d != me.as_str()).collect();
+            // For chats: whether they are connected to this server now.
+            let state = match e["status"].as_str() {
+                Some("online") if online => "relay",
+                Some("dnd") if online => "dnd",
+                _ => "off",
+            };
+            out.push(json!({
+                "conn": c.id, "label": c.label(), "account": acc, "me": *acc == c.account,
+                "name": e["name"].as_str().filter(|n| !n.is_empty()).or(e["username"].as_str()).unwrap_or(acc),
+                "username": e["username"].as_str().unwrap_or(""), "state": state, "devices": devices,
+            }));
+        }
+    }
+    out
+}
+
 /// Who an address reaches (protocol 9.3), with device keys pinned like contacts'.
 pub async fn resolve(app: &AppHandle, link: &Arc<Link>, address: &str) -> Result<Vec<Value>, String> {
     let r = request(link, json!({ "t": "resolve", "address": address.trim() })).await?;
@@ -1080,7 +1133,7 @@ pub async fn check_address(app: &AppHandle, address: &str) -> Result<Value, Stri
 
 // ---------------------------------------------------------------- transfers
 
-async fn transfer_conn(link: &Link) -> Result<Stream, String> {
+pub async fn transfer_conn(link: &Link) -> Result<Stream, String> {
     let cfg = link.config();
     let session = link.session.lock().unwrap().clone().ok_or("릴레이 서버에 연결되어 있지 않습니다")?;
     let (mut io, _) = connect(&cfg.url, cfg.tls, Some(&cfg.fingerprint)).await?;

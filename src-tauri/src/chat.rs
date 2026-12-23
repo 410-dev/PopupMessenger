@@ -1,0 +1,1036 @@
+//! Chat rooms (docs/relay-protocol.md 11), shared by the desktop and mobile clients.
+//! `crate::chat_host` adapts each app: its connections, files and notifications.
+//!
+//! The server keeps the messages. This side keeps the room list and the end of each
+//! opened room (`chat.json`), already decrypted, and follows changes by the room's `rev`.
+
+use crate::chat_host as host;
+use crate::e2ee;
+use crate::relay_io::*;
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::timeout;
+
+const ALG: &str = "room-xchacha20poly1305-v1";
+const PAGE: i64 = 50;
+/// Messages of a room kept on disk.
+const KEEP: usize = 60;
+/// Larger pictures are shown as files.
+const PICTURE_MAX: u64 = 12 * 1024 * 1024;
+const CACHE_DAYS: u64 = 30;
+
+type R<T> = Result<T, String>;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Room {
+    conn: String,
+    /// As the server shows it to us (protocol 11.1).
+    view: Value,
+    /// Decrypted name.
+    title: String,
+    /// What was read of it, oldest first; empty until first opened.
+    msgs: Vec<Msg>,
+    /// It was opened once; changes up to `synced` are in `msgs`.
+    loaded: bool,
+    synced: i64,
+    /// There are older messages on the server.
+    more: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Msg {
+    pub id: String,
+    pub seq: i64,
+    pub rev: i64,
+    /// "msg" or "sys".
+    pub kind: String,
+    pub from: String,
+    pub from_name: String,
+    pub ts: i64,
+    pub text: String,
+    /// {name, size}
+    pub files: Vec<Value>,
+    pub files_expired: bool,
+    /// The message answered: {id, name, text}.
+    pub reply: Value,
+    pub deleted: bool,
+    /// "create", "invite", "leave" or "rename", with the people it is about.
+    pub sys: String,
+    pub names: Vec<String>,
+    /// Waiting for the room key; `raw` is opened when it comes.
+    pub locked: bool,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    raw: Value,
+    /// Key of the attachments.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    fk: String,
+}
+
+#[derive(Default)]
+pub struct Chat {
+    rooms: Mutex<Vec<Room>>,
+    /// (connection, room, epoch) -> key.
+    keys: Mutex<HashMap<(String, String, i64), e2ee::Key>>,
+    saving: AtomicBool,
+    /// One key exchange at a time.
+    sharing: tokio::sync::Mutex<()>,
+    /// One sync at a time, so changes are applied in order.
+    syncing: tokio::sync::Mutex<()>,
+}
+
+impl Chat {
+    pub fn load(dir: &Path) -> Self {
+        let rooms = std::fs::read(dir.join("chat.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // Attachments looked at long ago; the server still has them if anyone does.
+        for e in std::fs::read_dir(dir.join("chat-files")).into_iter().flatten().flatten() {
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if old.is_some_and(|d| d > Duration::from_secs(CACHE_DAYS * 86400)) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+        Self { rooms: Mutex::new(rooms), ..Default::default() }
+    }
+
+    fn room<T>(&self, conn: &str, room: &str, f: impl FnOnce(&mut Room) -> T) -> Option<T> {
+        self.rooms.lock().unwrap().iter_mut().find(|r| r.conn == conn && r.view["id"] == room).map(f)
+    }
+
+    fn key(&self, conn: &str, room: &str, epoch: i64) -> Option<e2ee::Key> {
+        self.keys.lock().unwrap().get(&(conn.into(), room.into(), epoch)).copied()
+    }
+}
+
+fn state(app: &AppHandle) -> tauri::State<'_, Chat> {
+    app.state::<Chat>()
+}
+
+/// Writes `chat.json` a moment later, once for many changes.
+fn save(app: &AppHandle) {
+    if state(app).saving.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let st = state(&app);
+        st.saving.store(false, Ordering::SeqCst);
+        let mut rooms = st.rooms.lock().unwrap().clone();
+        for r in &mut rooms {
+            if r.msgs.len() > KEEP {
+                r.msgs.drain(..r.msgs.len() - KEEP);
+                r.more = true;
+            }
+        }
+        let p = host::dir(&app).join("chat.json");
+        let tmp = p.with_extension("tmp");
+        if std::fs::write(&tmp, serde_json::to_vec(&rooms).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    });
+}
+
+/// Tells the windows that a room (or with an empty id the list) changed.
+fn changed(app: &AppHandle, conn: &str, room: &str) {
+    save(app);
+    let _ = app.emit("chat", json!({ "conn": conn, "room": room }));
+    host::unread_changed(app);
+}
+
+fn text(v: &Value) -> String {
+    v.as_str().unwrap_or("").to_string()
+}
+
+async fn ask(app: &AppHandle, conn: &str, v: Value) -> R<Value> {
+    let r = host::request(app, conn, v).await?;
+    if r["t"] == "err" { Err(err_text(&r)) } else { Ok(r) }
+}
+
+// ---------------------------------------------------------------- opening messages
+
+fn aad(room: &str, epoch: i64, id: &str, account: &str, device: &str) -> String {
+    format!("{room}|{epoch}|{id}|{account}|{device}")
+}
+
+fn key_ctx(room: &str, epoch: i64) -> String {
+    format!("{room}|{epoch}")
+}
+
+/// Reads a message as the server sent it, decrypting it if its key is here.
+fn read_msg(st: &Chat, conn: &str, room: &str, m: &Value) -> Msg {
+    let body = &m["body"];
+    let mut out = Msg {
+        id: text(&m["id"]),
+        seq: m["seq"].as_i64().unwrap_or(0),
+        rev: m["rev"].as_i64().unwrap_or(0),
+        kind: text(&m["kind"]),
+        from: text(&m["from"]),
+        from_name: text(&m["from_name"]),
+        ts: m["ts"].as_i64().unwrap_or(0),
+        files_expired: m["files_expired"] == true,
+        deleted: m["deleted"] == true,
+        sys: text(&body["sys"]),
+        ..Default::default()
+    };
+    if out.deleted {
+        return out;
+    }
+    let plain = if body["enc"].is_null() || body["enc"] == "none" {
+        Some(body.clone())
+    } else {
+        let epoch = body["epoch"].as_i64().unwrap_or(0);
+        st.key(conn, room, epoch).and_then(|k| {
+            let aad = aad(room, epoch, &out.id, &out.from, m["from_device"].as_str().unwrap_or(""));
+            e2ee::open_json(&k, &aad, body["nonce"].as_str()?, body["data"].as_str()?)
+        })
+    };
+    let Some(p) = plain else {
+        out.locked = true;
+        out.raw = m.clone();
+        return out;
+    };
+    out.text = text(&p["text"]);
+    out.fk = text(&p["fk"]);
+    out.reply = p["reply"].clone();
+    let strings = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().map(text).collect() };
+    if out.kind == "sys" {
+        out.names = strings(&p["names"]);
+        return out;
+    }
+    let names = strings(&p["names"]);
+    out.files = m["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, f)| {
+            let size = f["size"].as_u64().unwrap_or(0);
+            json!({ "name": names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("file{}", i + 1)),
+                    "size": if out.fk.is_empty() { size } else { e2ee::plain_len(size) } })
+        })
+        .collect();
+    out
+}
+
+fn read_title(st: &Chat, conn: &str, view: &Value) -> Option<String> {
+    let n = &view["name"];
+    if let Some(s) = n.as_str() {
+        return Some(s.to_string());
+    }
+    let (room, epoch) = (view["id"].as_str()?, n["epoch"].as_i64()?);
+    let k = st.key(conn, room, epoch)?;
+    e2ee::open_json(&k, &format!("{room}|{epoch}|name"), n["nonce"].as_str()?, n["data"].as_str()?).map(|v| text(&v["name"]))
+}
+
+/// Puts a changed message in its place.
+fn put(r: &mut Room, m: Msg) {
+    match r.msgs.binary_search_by_key(&m.seq, |x| x.seq) {
+        Ok(i) => r.msgs[i] = m,
+        // Older than what is loaded: it comes with its page.
+        Err(0) if r.more && !r.msgs.is_empty() => {}
+        Err(i) => r.msgs.insert(i, m),
+    }
+}
+
+fn set_view(st: &Chat, conn: &str, view: Value) {
+    let id = text(&view["id"]);
+    let title = read_title(st, conn, &view);
+    let mut rooms = st.rooms.lock().unwrap();
+    let i = rooms.iter().position(|r| r.conn == conn && r.view["id"] == id.as_str());
+    let i = i.unwrap_or_else(|| {
+        rooms.push(Room { conn: conn.into(), more: true, ..Default::default() });
+        rooms.len() - 1
+    });
+    rooms[i].view = view;
+    // A name whose key is not here yet keeps its old text.
+    if let Some(t) = title {
+        rooms[i].title = t;
+    }
+}
+
+// ---------------------------------------------------------------- following the server
+
+/// After logging on: the rooms, their keys, and what others are missing.
+pub async fn online(app: &AppHandle, conn: &str) {
+    if !host::supported(app, conn) || refresh(app, conn).await.is_err() {
+        return;
+    }
+    load_keys(app, conn, "").await;
+    share_keys(app, conn).await;
+    // Rooms already open in a window catch up.
+    let behind: Vec<String> = {
+        let st = state(app);
+        let rooms = st.rooms.lock().unwrap();
+        rooms
+            .iter()
+            .filter(|r| r.conn == conn && r.loaded && r.view["rev"].as_i64().unwrap_or(0) > r.synced)
+            .map(|r| text(&r.view["id"]))
+            .collect()
+    };
+    for room in behind {
+        let _ = sync(app, conn, &room).await;
+    }
+    changed(app, conn, "");
+}
+
+/// The room list again.
+async fn refresh(app: &AppHandle, conn: &str) -> R<()> {
+    let r = ask(app, conn, json!({ "t": "rooms" })).await?;
+    let st = state(app);
+    let list = r["list"].as_array().cloned().unwrap_or_default();
+    let gone: Vec<Room> = {
+        let mut rooms = st.rooms.lock().unwrap();
+        let (gone, keep) = std::mem::take(&mut *rooms).into_iter().partition(|r| r.conn == conn && !list.iter().any(|v| v["id"] == r.view["id"]));
+        *rooms = keep;
+        gone
+    };
+    for r in &gone {
+        drop_files(app, r);
+    }
+    for v in list {
+        set_view(&st, conn, v);
+    }
+    changed(app, conn, "");
+    Ok(())
+}
+
+/// The connection was removed.
+pub fn forget(app: &AppHandle, conn: &str) {
+    let gone: Vec<Room> = {
+        let st = state(app);
+        let mut rooms = st.rooms.lock().unwrap();
+        let (gone, keep) = std::mem::take(&mut *rooms).into_iter().partition(|r| r.conn == conn);
+        *rooms = keep;
+        gone
+    };
+    for r in &gone {
+        drop_files(app, r);
+    }
+    changed(app, conn, "");
+}
+
+fn drop_files(app: &AppHandle, r: &Room) {
+    for m in r.msgs.iter().filter(|m| !m.files.is_empty()) {
+        let _ = std::fs::remove_dir_all(cache_dir(app, &m.id));
+    }
+}
+
+/// Fetches what changed since `synced` (or the newest page the first time).
+async fn sync(app: &AppHandle, conn: &str, room: &str) -> R<()> {
+    let st = state(app);
+    let _one = st.syncing.lock().await;
+    loop {
+        let (loaded, synced) = st.room(conn, room, |r| (r.loaded, r.synced)).ok_or("없는 채팅방입니다")?;
+        let first = !loaded;
+        let mut req = json!({ "t": "chat_history", "room": room, "limit": if first { PAGE } else { 200 } });
+        if !first {
+            req["since"] = json!(synced);
+        }
+        // Read before the page, so nothing between the two is taken for seen.
+        let rev = st.room(conn, room, |r| r.view["rev"].as_i64().unwrap_or(0)).unwrap_or(0);
+        let r = ask(app, conn, req).await?;
+        let msgs: Vec<Msg> = r["list"].as_array().into_iter().flatten().map(|m| read_msg(&st, conn, room, m)).collect();
+        let last = msgs.iter().map(|m| m.rev).max().unwrap_or(0);
+        for m in msgs.iter().filter(|m| m.deleted) {
+            let _ = std::fs::remove_dir_all(cache_dir(app, &m.id));
+        }
+        let more = r["more"] == true;
+        st.room(conn, room, |r| {
+            if first {
+                r.more = more;
+                r.msgs = msgs;
+                r.loaded = true;
+                r.synced = rev.max(last);
+            } else {
+                for m in msgs {
+                    put(r, m);
+                }
+                r.synced = if more { last } else { rev.max(last).max(synced) };
+            }
+        });
+        if first || !more {
+            break;
+        }
+    }
+    changed(app, conn, room);
+    Ok(())
+}
+
+/// Something the server told this connection.
+pub async fn event(app: &AppHandle, conn: &str, f: &Value) {
+    let st = state(app);
+    let room = text(&f["room"]);
+    match f["e"].as_str().unwrap_or("") {
+        "chat" => {
+            let m = &f["msg"];
+            let mut msg = read_msg(&st, conn, &room, m);
+            if msg.locked && host::supported(app, conn) {
+                // Its key was made a moment ago.
+                load_keys(app, conn, &room).await;
+                msg = read_msg(&st, conn, &room, m);
+            }
+            if msg.deleted {
+                let _ = std::fs::remove_dir_all(cache_dir(app, &msg.id));
+            }
+            let mine = msg.from == host::account(app, conn);
+            let fresh = msg.kind == "msg" && !msg.deleted && msg.seq == msg.rev;
+            let found = st.room(conn, &room, |r| {
+                let known = r.view["rev"].as_i64().unwrap_or(0) >= msg.rev;
+                r.view["rev"] = json!(msg.rev.max(r.view["rev"].as_i64().unwrap_or(0)));
+                if msg.seq >= r.view["last"]["seq"].as_i64().unwrap_or(0) {
+                    r.view["last"] = m.clone();
+                }
+                if fresh && !known {
+                    if mine {
+                        r.view["unread"] = json!(0);
+                    } else {
+                        r.view["unread"] = json!(r.view["unread"].as_i64().unwrap_or(0) + 1);
+                    }
+                }
+                let next = r.loaded && msg.rev == r.synced + 1;
+                if next {
+                    put(r, msg.clone());
+                    r.synced = msg.rev;
+                }
+                (r.loaded && msg.rev > r.synced, known, r.view["muted"] == true, r.title.clone(), r.view["kind"] == "group")
+            });
+            match found {
+                None => {
+                    let _ = refresh(app, conn).await;
+                }
+                Some((gap, known, muted, title, group)) => {
+                    if gap {
+                        let _ = sync(app, conn, &room).await;
+                    }
+                    changed(app, conn, &room);
+                    if fresh && !known && !mine && !muted {
+                        host::incoming(app, conn, &room, if group { &title } else { "" }, &msg);
+                    }
+                }
+            }
+        }
+        "room" => {
+            let v = f["room"].clone();
+            let id = text(&v["id"]);
+            set_view(&st, conn, v);
+            let behind = st.room(conn, &id, |r| r.loaded && r.view["rev"].as_i64().unwrap_or(0) > r.synced);
+            if behind == Some(true) {
+                let _ = sync(app, conn, &id).await;
+            }
+            changed(app, conn, &id);
+        }
+        "room_gone" => {
+            let gone: Option<Room> = {
+                let mut rooms = st.rooms.lock().unwrap();
+                rooms.iter().position(|r| r.conn == conn && r.view["id"] == room.as_str()).map(|i| rooms.remove(i))
+            };
+            if let Some(r) = gone {
+                drop_files(app, &r);
+            }
+            changed(app, conn, &room);
+        }
+        "chat_read" => {
+            let me = host::account(app, conn);
+            st.room(conn, &room, |r| {
+                for m in r.view["members"].as_array_mut().into_iter().flatten() {
+                    if m["account"] == f["account"] {
+                        m["read"] = f["read"].clone();
+                    }
+                }
+                if f["account"] == me.as_str() {
+                    r.view["read"] = f["read"].clone();
+                    if f["read"].as_i64() >= r.view["last"]["seq"].as_i64() {
+                        r.view["unread"] = json!(0);
+                    }
+                }
+            });
+            changed(app, conn, &room);
+        }
+        "chat_typing" => {
+            let _ = app.emit("chat-typing", json!({ "conn": conn, "room": room, "account": f["account"] }));
+        }
+        "chat_want" => share_keys(app, conn).await,
+        "chat_keys" => load_keys(app, conn, &room).await,
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------- room keys
+
+/// Fetches and unwraps this device's keys, then opens what was waiting for them.
+async fn load_keys(app: &AppHandle, conn: &str, room: &str) {
+    let Some((secret, _)) = host::keypair(app, conn) else { return };
+    let Ok(r) = ask(app, conn, json!({ "t": "chat_keys", "room": room })).await else { return };
+    let st = state(app);
+    let mut got = false;
+    for k in r["list"].as_array().into_iter().flatten() {
+        let (id, epoch) = (text(&k["room"]), k["epoch"].as_i64().unwrap_or(0));
+        if st.key(conn, &id, epoch).is_some() {
+            continue;
+        }
+        let w = k["key"].as_str().unwrap_or("");
+        // From a device whose key we know, it must be that key.
+        let known = host::pinned(app, conn, k["from_device"].as_str().unwrap_or(""));
+        let honest = known.is_none_or(|p| p == e2ee::wrapped_by(w));
+        match e2ee::unwrap(w, &key_ctx(&id, epoch), &secret) {
+            Ok(key) if honest => {
+                st.keys.lock().unwrap().insert((conn.into(), id, epoch), key);
+                got = true;
+            }
+            _ => {
+                let _ = ask(app, conn, json!({ "t": "chat_key_drop", "room": id, "epoch": epoch })).await;
+            }
+        }
+    }
+    if !got {
+        return;
+    }
+    let views: Vec<Value> = st.rooms.lock().unwrap().iter().filter(|r| r.conn == conn).map(|r| r.view.clone()).collect();
+    for v in views {
+        let id = text(&v["id"]);
+        let title = read_title(&st, conn, &v);
+        let locked: Vec<Value> = st.room(conn, &id, |r| r.msgs.iter().filter(|m| m.locked).map(|m| m.raw.clone()).collect()).unwrap_or_default();
+        let open: Vec<Msg> = locked.iter().map(|m| read_msg(&st, conn, &id, m)).filter(|m| !m.locked).collect();
+        st.room(conn, &id, |r| {
+            if let Some(t) = title {
+                r.title = t;
+            }
+            for m in open {
+                put(r, m);
+            }
+        });
+    }
+    changed(app, conn, room);
+    changed(app, conn, "");
+}
+
+/// Wraps `key` for devices given as (account, device); ones whose key is unknown, or
+/// changed and not yet accepted by the user, are left out.
+fn wrap_for(app: &AppHandle, conn: &str, ctx: &str, key: &e2ee::Key, devices: &[(String, String)]) -> R<Value> {
+    let (secret, public) = host::keypair(app, conn).ok_or("기기 키가 없습니다")?;
+    let mut out = json!({});
+    for (account, device) in devices {
+        if let Some((pk, false)) = host::device_key(app, conn, account, device) {
+            if let Ok(w) = e2ee::wrap(key, ctx, &pk, &secret, &public) {
+                out[device] = json!(w);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Gives members' devices the keys they lack and this device has: that is how a new
+/// device, or someone invited, gets to read what was said before.
+async fn share_keys(app: &AppHandle, conn: &str) {
+    if host::keypair(app, conn).is_none() {
+        return;
+    }
+    let st = state(app);
+    let _one = st.sharing.lock().await;
+    let Ok(r) = ask(app, conn, json!({ "t": "chat_missing" })).await else { return };
+    let mut want: HashMap<(String, i64), Vec<(String, String)>> = HashMap::new();
+    for m in r["list"].as_array().into_iter().flatten() {
+        want.entry((text(&m["room"]), m["epoch"].as_i64().unwrap_or(0))).or_default().push((text(&m["account"]), text(&m["device"])));
+    }
+    for ((room, epoch), devices) in want {
+        let Some(key) = st.key(conn, &room, epoch) else { continue };
+        let Ok(keys) = wrap_for(app, conn, &key_ctx(&room, epoch), &key, &devices) else { continue };
+        if keys.as_object().is_some_and(|k| !k.is_empty()) {
+            let _ = ask(app, conn, json!({ "t": "chat_key_put", "room": room, "epoch": epoch, "keys": keys })).await;
+        }
+    }
+}
+
+/// The key to send with, making the room's next one when needed: (epoch, key).
+async fn sending_key(app: &AppHandle, conn: &str, room: &str) -> R<(i64, e2ee::Key)> {
+    let st = state(app);
+    for _ in 0..4 {
+        let (epoch, rekey, title, name) = st
+            .room(conn, room, |r| (r.view["epoch"].as_i64().unwrap_or(0), r.view["rekey"] == true, r.title.clone(), r.view["name"].clone()))
+            .ok_or("없는 채팅방입니다")?;
+        if epoch > 0 && !rekey {
+            if let Some(k) = st.key(conn, room, epoch) {
+                return Ok((epoch, k));
+            }
+            load_keys(app, conn, room).await;
+            if let Some(k) = st.key(conn, room, epoch) {
+                return Ok((epoch, k));
+            }
+        }
+        host::sync_contacts(app, conn).await;
+        let members = st.room(conn, room, |r| r.view["members"].clone()).unwrap_or_default();
+        let accounts: Vec<String> = members.as_array().into_iter().flatten().map(|m| text(&m["account"])).collect();
+        let devices = host::devices(app, conn, &accounts);
+        let key: e2ee::Key = rand::random();
+        let next = epoch + 1;
+        let mut keys = wrap_for(app, conn, &key_ctx(room, next), &key, &devices)?;
+        // Our own copy does not depend on what the contacts say.
+        let (secret, public) = host::keypair(app, conn).ok_or("기기 키가 없습니다")?;
+        keys[host::device(app)] = json!(e2ee::wrap(&key, &key_ctx(room, next), &public, &secret, &public)?);
+        let r = host::request(app, conn, json!({ "t": "chat_key_put", "room": room, "epoch": next, "create": true, "keys": keys })).await?;
+        if r["t"] == "err" && r["code"] != "epoch" {
+            return Err(err_text(&r));
+        }
+        if r["t"] != "err" {
+            st.keys.lock().unwrap().insert((conn.into(), room.into(), next), key);
+            st.room(conn, room, |r| {
+                r.view["epoch"] = json!(next);
+                r.view["rekey"] = json!(false);
+            });
+            // The name goes under the new key too, for people who only have that one.
+            if name.is_object() && !title.is_empty() {
+                let name = seal_name(room, next, &key, &title)?;
+                let _ = ask(app, conn, json!({ "t": "room_rename", "room": room, "name": name, "quiet": true })).await;
+            }
+            return Ok((next, key));
+        }
+        refresh(app, conn).await?;
+    }
+    Err("채팅방의 보안 키를 준비하지 못했습니다. 다시 시도하세요".into())
+}
+
+fn seal_name(room: &str, epoch: i64, key: &e2ee::Key, name: &str) -> R<Value> {
+    let (nonce, data) = e2ee::seal_json(key, &format!("{room}|{epoch}|name"), &json!({ "name": name }))?;
+    Ok(json!({ "enc": ALG, "epoch": epoch, "nonce": nonce, "data": data }))
+}
+
+// ---------------------------------------------------------------- commands: rooms
+
+/// Connections and whether they can chat, for the "new chat" dialog and hints.
+#[tauri::command]
+pub fn chat_status(app: AppHandle) -> Vec<Value> {
+    host::conns(&app)
+        .into_iter()
+        .map(|(id, label)| {
+            json!({ "online": host::online(&app, &id), "chat": host::supported(&app, &id), "me": host::account(&app, &id),
+                    "e2ee": host::secure(&app, &id), "id": id, "label": label })
+        })
+        .collect()
+}
+
+/// Every room, the latest first, without its messages.
+#[tauri::command]
+pub fn chat_rooms(app: AppHandle) -> Vec<Value> {
+    let st = state(&app);
+    let rooms = st.rooms.lock().unwrap().clone();
+    let known = host::conns(&app);
+    let mut out: Vec<Value> = rooms
+        .iter()
+        .filter(|r| known.iter().any(|c| c.0 == r.conn))
+        .map(|r| {
+            let mut v = r.view.clone();
+            let last = &r.view["last"];
+            let ts = last["ts"].as_i64().or(r.view["created"].as_i64()).unwrap_or(0);
+            v["conn"] = json!(r.conn);
+            v["name"] = json!(r.title);
+            v["me"] = json!(host::account(&app, &r.conn));
+            v["ts"] = json!(ts);
+            v["last"] = if last.is_null() { Value::Null } else { shown(&read_msg(&st, &r.conn, r.view["id"].as_str().unwrap_or(""), last)) };
+            v
+        })
+        .collect();
+    out.sort_by_key(|v| -v["ts"].as_i64().unwrap_or(0));
+    out
+}
+
+/// Unread messages in rooms that are not muted.
+pub fn unread(app: &AppHandle) -> i64 {
+    let st = state(app);
+    let known = host::conns(app);
+    let rooms = st.rooms.lock().unwrap();
+    rooms.iter().filter(|r| r.view["muted"] != true && known.iter().any(|c| c.0 == r.conn)).map(|r| r.view["unread"].as_i64().unwrap_or(0)).sum()
+}
+
+/// A message for the page, without what only this side needs.
+fn shown(m: &Msg) -> Value {
+    let mut v = json!(m);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("raw");
+        o.remove("fk");
+    }
+    v
+}
+
+fn page(app: &AppHandle, conn: &str, room: &str) -> R<Value> {
+    // What the server deleted by policy goes here too.
+    let days = host::policy(app, conn)["chat"]["text_days"].as_i64().unwrap_or(0);
+    let oldest = if days > 0 { host::now() - days * 86_400_000 } else { 0 };
+    state(app)
+        .room(conn, room, |r| {
+            r.msgs.retain(|m| m.ts >= oldest);
+            json!({ "msgs": r.msgs.iter().map(shown).collect::<Vec<_>>(), "more": r.more, "loaded": r.loaded })
+        })
+        .ok_or_else(|| "없는 채팅방입니다".into())
+}
+
+/// The loaded part of a room, up to date if the server can be reached.
+#[tauri::command]
+pub async fn chat_open(app: AppHandle, conn: String, room: String) -> R<Value> {
+    let behind = state(&app).room(&conn, &room, |r| !r.loaded || r.view["rev"].as_i64().unwrap_or(0) > r.synced);
+    if behind == Some(true) && host::online(&app, &conn) {
+        sync(&app, &conn, &room).await?;
+    }
+    page(&app, &conn, &room)
+}
+
+/// What is loaded, without asking the server.
+#[tauri::command]
+pub fn chat_messages(app: AppHandle, conn: String, room: String) -> R<Value> {
+    page(&app, &conn, &room)
+}
+
+#[tauri::command]
+pub async fn chat_older(app: AppHandle, conn: String, room: String) -> R<Value> {
+    let st = state(&app);
+    let before = st.room(&conn, &room, |r| r.msgs.first().map(|m| m.seq)).flatten();
+    if let Some(before) = before {
+        let r = ask(&app, &conn, json!({ "t": "chat_history", "room": room, "before": before, "limit": PAGE })).await?;
+        let msgs: Vec<Msg> = r["list"].as_array().into_iter().flatten().map(|m| read_msg(&st, &conn, &room, m)).collect();
+        st.room(&conn, &room, |x| {
+            x.more = false;
+            for m in msgs {
+                put(x, m);
+            }
+            x.more = r["more"] == true;
+        });
+    }
+    page(&app, &conn, &room)
+}
+
+#[tauri::command]
+pub async fn chat_create(app: AppHandle, conn: String, members: Vec<String>, name: String, direct: bool) -> R<String> {
+    let secure = host::secure(&app, &conn);
+    let mut req = json!({ "t": "room_create", "kind": if direct { "direct" } else { "group" }, "members": members });
+    if !secure {
+        req["name"] = json!(name);
+    }
+    let r = ask(&app, &conn, req).await?;
+    let id = text(&r["room"]["id"]);
+    set_view(&state(&app), &conn, r["room"].clone());
+    if secure && !direct && !name.trim().is_empty() {
+        rename(&app, &conn, &id, name.trim(), true).await?;
+    }
+    changed(&app, &conn, &id);
+    Ok(id)
+}
+
+async fn rename(app: &AppHandle, conn: &str, room: &str, name: &str, quiet: bool) -> R<()> {
+    let v = if host::secure(app, conn) && !name.is_empty() {
+        let (epoch, key) = sending_key(app, conn, room).await?;
+        seal_name(room, epoch, &key, name)?
+    } else {
+        json!(name)
+    };
+    ask(app, conn, json!({ "t": "room_rename", "room": room, "name": v, "quiet": quiet })).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn chat_rename(app: AppHandle, conn: String, room: String, name: String) -> R<()> {
+    rename(&app, &conn, &room, name.trim(), false).await
+}
+
+#[tauri::command]
+pub async fn chat_invite(app: AppHandle, conn: String, room: String, members: Vec<String>) -> R<()> {
+    let r = ask(&app, &conn, json!({ "t": "room_invite", "room": room, "members": members })).await?;
+    set_view(&state(&app), &conn, r["room"].clone());
+    host::sync_contacts(&app, &conn).await;
+    share_keys(&app, &conn).await;
+    changed(&app, &conn, &room);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn chat_leave(app: AppHandle, conn: String, room: String) -> R<()> {
+    ask(&app, &conn, json!({ "t": "room_leave", "room": room })).await.map(|_| ())
+}
+
+#[tauri::command]
+pub async fn chat_mute(app: AppHandle, conn: String, room: String, on: bool) -> R<()> {
+    ask(&app, &conn, json!({ "t": "room_mute", "room": room, "on": on })).await.map(|_| ())
+}
+
+#[tauri::command]
+pub async fn chat_read(app: AppHandle, conn: String, room: String, seq: i64) -> R<()> {
+    ask(&app, &conn, json!({ "t": "chat_read", "room": room, "seq": seq })).await.map(|_| ())
+}
+
+#[tauri::command]
+pub async fn chat_typing(app: AppHandle, conn: String, room: String) -> R<()> {
+    ask(&app, &conn, json!({ "t": "chat_typing", "room": room })).await.map(|_| ())
+}
+
+#[tauri::command]
+pub async fn chat_delete(app: AppHandle, conn: String, room: String, id: String) -> R<()> {
+    ask(&app, &conn, json!({ "t": "chat_delete", "room": room, "id": id })).await.map(|_| ())
+}
+
+// ---------------------------------------------------------------- commands: messages
+
+#[derive(Deserialize)]
+pub struct Outgoing {
+    conn: String,
+    room: String,
+    /// Chosen by the page; sending it again after a lost answer does not send twice.
+    id: String,
+    text: String,
+    /// Paths on a computer, staged files on a phone.
+    files: Vec<String>,
+    #[serde(default)]
+    reply: Value,
+}
+
+#[tauri::command]
+pub async fn chat_send(app: AppHandle, msg: Outgoing) -> R<()> {
+    if msg.text.trim().is_empty() && msg.files.is_empty() {
+        return Err("내용을 입력하세요".into());
+    }
+    let files = host::gather(&app, &msg.id, &msg.files).await?;
+    let r = send(&app, &msg, &files.list).await;
+    files.done(&app, r.is_ok());
+    r
+}
+
+async fn send(app: &AppHandle, msg: &Outgoing, files: &[(PathBuf, String, u64)]) -> R<()> {
+    let (conn, room) = (&msg.conn, &msg.room);
+    let secure = host::secure(app, conn);
+    let policy = host::policy(app, conn);
+    let max = policy["relay_max_files"].as_u64().unwrap_or(0);
+    if files.len() as u64 > max {
+        return Err(if max == 0 { "이 서버는 첨부파일을 받지 않습니다".into() } else { format!("첨부파일은 {max}개까지 보낼 수 있습니다") });
+    }
+    let wire = |n: u64| if secure { e2ee::cipher_len(n) } else { n };
+    let max_size = policy["relay_max_file_size"].as_u64().unwrap_or(0);
+    if let Some(f) = files.iter().find(|f| wire(f.2) > max_size) {
+        return Err(format!("'{}' 파일이 서버 허용 크기({})를 넘습니다", f.1, host::human(max_size)));
+    }
+    let mut plain = json!({ "text": msg.text, "names": files.iter().map(|f| &f.1).collect::<Vec<_>>() });
+    if msg.reply.is_object() {
+        plain["reply"] = msg.reply.clone();
+    }
+    let fk: Option<e2ee::Key> = (secure && !files.is_empty()).then(rand::random);
+    if let Some(k) = &fk {
+        plain["fk"] = json!(B64.encode(k));
+    }
+    let sizes: Vec<Value> = files.iter().map(|f| json!({ "size": wire(f.2) })).collect();
+    let mut answer = Value::Null;
+    for _ in 0..3 {
+        let body = if secure {
+            let (epoch, key) = sending_key(app, conn, room).await?;
+            let (nonce, data) = e2ee::seal_json(&key, &aad(room, epoch, &msg.id, &host::account(app, conn), &host::device(app)), &plain)?;
+            json!({ "enc": ALG, "epoch": epoch, "nonce": nonce, "data": data })
+        } else {
+            let mut b = plain.clone();
+            b["enc"] = json!("none");
+            b
+        };
+        let req = json!({ "t": "chat_send", "room": room, "id": msg.id, "files": sizes, "body": body });
+        answer = if files.is_empty() { host::request(app, conn, req).await? } else { send_files(app, conn, &msg.id, req, files, fk.as_ref()).await? };
+        // Someone left meanwhile: the room needs a new key.
+        if answer["code"] != "rekey" {
+            break;
+        }
+        refresh(app, conn).await?;
+    }
+    if answer["t"] != "chat_sent" {
+        return Err(err_text(&answer));
+    }
+    // The server also tells us through an event; whichever comes first counts.
+    event(app, conn, &json!({ "e": "chat", "room": room, "msg": answer["msg"] })).await;
+    Ok(())
+}
+
+async fn send_files(app: &AppHandle, conn: &str, job: &str, mut req: Value, files: &[(PathBuf, String, u64)], fk: Option<&e2ee::Key>) -> R<Value> {
+    req["rid"] = json!("s");
+    let mut io = host::transfer(app, conn).await?;
+    write_frame(&mut io, &req).await?;
+    let ready = read_frame(&mut io, IO_TIMEOUT).await?;
+    if ready["t"] != "ready" {
+        return Ok(ready);
+    }
+    let total: u64 = files.iter().map(|f| f.2).sum();
+    let mut done = 0u64;
+    let mut last = Instant::now();
+    let mut buf = vec![0u8; e2ee::CHUNK];
+    for (i, (path, _, size)) in files.iter().enumerate() {
+        let mut f = tokio::fs::File::open(path).await.map_err(|e| e.to_string())?;
+        let mut sealer = fk.map(|k| e2ee::FileSealer::new(k, i));
+        let mut left = *size;
+        loop {
+            let want = left.min(buf.len() as u64) as usize;
+            f.read_exact(&mut buf[..want]).await.map_err(|_| "전송 중 파일이 변경되었습니다".to_string())?;
+            left -= want as u64;
+            let chunk = match sealer.as_mut() {
+                Some(s) if left == 0 => s.last(&buf[..want])?,
+                Some(s) => s.next(&buf[..want])?,
+                None => buf[..want].to_vec(),
+            };
+            timeout(IO_TIMEOUT, io.write_all(&chunk)).await.map_err(|_| "시간 초과".to_string())?.map_err(|e| e.to_string())?;
+            done += want as u64;
+            if last.elapsed() > Duration::from_millis(150) {
+                last = Instant::now();
+                let _ = app.emit("chat-progress", json!({ "id": job, "done": done, "total": total }));
+            }
+            if left == 0 {
+                break;
+            }
+        }
+    }
+    io.flush().await.map_err(|e| e.to_string())?;
+    read_frame(&mut io, IO_TIMEOUT * 4).await
+}
+
+// ---------------------------------------------------------------- commands: attachments
+
+fn cache_dir(app: &AppHandle, id: &str) -> PathBuf {
+    let safe: String = id.chars().filter(char::is_ascii_alphanumeric).collect();
+    host::dir(app).join("chat-files").join(if safe.is_empty() { "x".into() } else { safe })
+}
+
+/// An attachment on this device, downloaded the first time.
+async fn fetch(app: &AppHandle, conn: &str, room: &str, id: &str, idx: usize) -> R<PathBuf> {
+    let st = state(app);
+    let (name, fk) = st
+        .room(conn, room, |r| {
+            let m = r.msgs.iter().find(|m| m.id == id)?;
+            Some((text(&m.files.get(idx)?["name"]), m.fk.clone()))
+        })
+        .flatten()
+        .ok_or("첨부파일이 없습니다")?;
+    let dir = cache_dir(app, id).join(idx.to_string());
+    let path = dir.join(host::sanitize(&name));
+    if path.is_file() {
+        return Ok(path);
+    }
+    let key: Option<e2ee::Key> = match fk.is_empty() {
+        true => None,
+        false => Some(B64.decode(&fk).ok().and_then(|b| b.try_into().ok()).ok_or("첨부파일의 키가 올바르지 않습니다")?),
+    };
+    let mut io = host::transfer(app, conn).await?;
+    write_frame(&mut io, &json!({ "t": "chat_fetch", "rid": "f", "id": id, "idx": idx })).await?;
+    let h = read_frame(&mut io, IO_TIMEOUT).await?;
+    if h["t"] != "chat_file" {
+        return Err(err_text(&h));
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Two windows may ask for the same picture at once.
+    let tmp = dir.join(format!(".{:08x}.part", rand::random::<u32>()));
+    let total = h["size"].as_u64().unwrap_or(0);
+    let r: R<()> = async {
+        let mut f = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
+        let mut opener = key.as_ref().map(|k| e2ee::FileOpener::new(k, idx));
+        let mut buf = vec![0u8; e2ee::CHUNK + 16];
+        let mut left = total;
+        let mut last = Instant::now();
+        while left > 0 {
+            let want = left.min(buf.len() as u64) as usize;
+            timeout(IO_TIMEOUT, io.read_exact(&mut buf[..want]))
+                .await
+                .map_err(|_| "시간 초과".to_string())?
+                .map_err(|_| "연결이 끊어졌습니다".to_string())?;
+            left -= want as u64;
+            let data = match opener.as_mut() {
+                Some(o) if left == 0 => o.last(&buf[..want])?,
+                Some(o) => o.next(&buf[..want])?,
+                None => buf[..want].to_vec(),
+            };
+            f.write_all(&data).await.map_err(|e| e.to_string())?;
+            if last.elapsed() > Duration::from_millis(150) {
+                last = Instant::now();
+                let _ = app.emit("chat-progress", json!({ "id": format!("{id}/{idx}"), "done": total - left, "total": total }));
+            }
+        }
+        f.flush().await.map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Opens an attachment, or with `action` "save" copies it to the received files, or
+/// shares it (phones). Returns where it is.
+#[tauri::command]
+pub async fn chat_file(app: AppHandle, conn: String, room: String, id: String, idx: usize, action: String) -> R<String> {
+    let p = fetch(&app, &conn, &room, &id, idx).await?;
+    host::use_file(&app, &p, &action).await
+}
+
+/// A picture as a data URL for the page.
+#[tauri::command]
+pub async fn chat_picture(app: AppHandle, conn: String, room: String, id: String, idx: usize) -> R<String> {
+    let size = state(&app)
+        .room(&conn, &room, |r| r.msgs.iter().find(|m| m.id == id).and_then(|m| m.files.get(idx)?["size"].as_u64()))
+        .flatten()
+        .ok_or("첨부파일이 없습니다")?;
+    if size > PICTURE_MAX {
+        return Err("미리 보기에는 너무 큰 그림입니다".into());
+    }
+    let p = fetch(&app, &conn, &room, &id, idx).await?;
+    let b = tokio::fs::read(&p).await.map_err(|e| e.to_string())?;
+    // By content, not by name.
+    let mime = match b.as_slice() {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ => return Err("그림 파일이 아닙니다".into()),
+    };
+    Ok(format!("data:{mime};base64,{}", B64.encode(b)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(id: &str, seq: i64, body: Value) -> Value {
+        json!({ "id": id, "seq": seq, "rev": seq, "kind": "msg", "from": "acc", "from_device": "dev", "from_name": "kim",
+                "files": [{ "size": 26 }], "ts": 5, "body": body })
+    }
+
+    #[test]
+    fn messages_open_when_their_key_comes() {
+        let st = Chat::default();
+        let key: e2ee::Key = [3; 32];
+        let (nonce, data) = e2ee::seal_json(&key, &aad("room", 2, "m1", "acc", "dev"), &json!({ "text": "hi", "names": ["a.txt"], "fk": "x" })).unwrap();
+        let m = raw("m1", 4, json!({ "enc": ALG, "epoch": 2, "nonce": nonce, "data": data }));
+        let locked = read_msg(&st, "c", "room", &m);
+        assert!(locked.locked && locked.text.is_empty());
+        st.keys.lock().unwrap().insert(("c".into(), "room".into(), 2), key);
+        let open = read_msg(&st, "c", "room", &locked.raw);
+        assert_eq!((open.text.as_str(), open.files[0]["name"].as_str(), open.files[0]["size"].as_u64()), ("hi", Some("a.txt"), Some(10)));
+        // Said to be from someone else, it does not open.
+        let mut forged = m.clone();
+        forged["from"] = json!("other");
+        assert!(read_msg(&st, "c", "room", &forged).locked);
+        assert!(shown(&open).get("fk").is_none());
+    }
+
+    #[test]
+    fn changes_find_their_place() {
+        let st = Chat::default();
+        let msg = |seq| read_msg(&st, "c", "r", &raw(&format!("m{seq}"), seq, json!({ "text": seq.to_string() })));
+        let mut r = Room { more: true, ..Default::default() };
+        for s in [5, 9, 7] {
+            put(&mut r, msg(s));
+        }
+        assert_eq!(r.msgs.iter().map(|m| m.seq).collect::<Vec<_>>(), [5, 7, 9]);
+        put(&mut r, msg(2));
+        assert_eq!(r.msgs.len(), 3, "a page not loaded yet");
+        put(&mut r, Msg { deleted: true, ..msg(7) });
+        assert!(r.msgs[1].deleted && r.msgs.len() == 3);
+    }
+}

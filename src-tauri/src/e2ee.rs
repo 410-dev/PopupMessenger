@@ -85,10 +85,67 @@ pub fn open(body: &Value, my_device: &str, my_secret: &str, sender_pub: &str) ->
     Ok((serde_json::from_slice(&plain).map_err(|_| bad())?, k))
 }
 
+// ---------------------------------------------------------------- room keys (chat)
+
+/// Wraps a room key for a device. `ctx` (which key it is) goes inside, so the server
+/// cannot pass one off as another. Carries our public key: the reader may not know us.
+pub fn wrap(k: &Key, ctx: &str, to_pub: &str, my_secret: &str, my_pub: &str) -> Result<String, String> {
+    let b = SalsaBox::new(&PublicKey::from(key32(to_pub)?), &SecretKey::from(key32(my_secret)?));
+    let n = SalsaBox::generate_nonce(&mut OsRng);
+    let mut plain = k.to_vec();
+    plain.extend(ctx.as_bytes());
+    let mut out = n.to_vec();
+    out.extend(b.encrypt(&n, &plain[..]).map_err(|_| "암호화 실패".to_string())?);
+    Ok(format!("{my_pub}.{}", B64.encode(out)))
+}
+
+/// The public key a wrapped key says it comes from.
+pub fn wrapped_by(w: &str) -> &str {
+    w.split_once('.').map(|x| x.0).unwrap_or("")
+}
+
+pub fn unwrap(w: &str, ctx: &str, my_secret: &str) -> Result<Key, String> {
+    let bad = || "대화 키를 열 수 없습니다".to_string();
+    let (from, data) = w.split_once('.').ok_or_else(bad)?;
+    let data = B64.decode(data).map_err(|_| bad())?;
+    if data.len() < 24 {
+        return Err(bad());
+    }
+    let b = SalsaBox::new(&PublicKey::from(key32(from)?), &SecretKey::from(key32(my_secret)?));
+    let plain = b.decrypt(data[..24].into(), &data[24..]).map_err(|_| bad())?;
+    if plain.len() < 32 || &plain[32..] != ctx.as_bytes() {
+        return Err(bad());
+    }
+    plain[..32].try_into().map_err(|_| bad())
+}
+
+/// Encrypts JSON under a room key: (nonce, data), base64.
+pub fn seal_json(k: &Key, aad: &str, plain: &Value) -> Result<(String, String), String> {
+    let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let data = XChaCha20Poly1305::new(k.into())
+        .encrypt(&nonce, Payload { msg: plain.to_string().as_bytes(), aad: aad.as_bytes() })
+        .map_err(|_| "암호화 실패".to_string())?;
+    Ok((B64.encode(nonce), B64.encode(data)))
+}
+
+pub fn open_json(k: &Key, aad: &str, nonce: &str, data: &str) -> Option<Value> {
+    let nonce = B64.decode(nonce).ok().filter(|n| n.len() == 24)?;
+    let data = B64.decode(data).ok()?;
+    let plain = XChaCha20Poly1305::new(k.into())
+        .decrypt(nonce.as_slice().into(), Payload { msg: &data, aad: aad.as_bytes() })
+        .ok()?;
+    serde_json::from_slice(&plain).ok()
+}
+
 /// Ciphertext size of an `n`-byte attachment.
 pub fn cipher_len(n: u64) -> u64 {
     let chunks = n.div_ceil(CHUNK as u64).max(1);
     n + chunks * TAG
+}
+
+/// Size of an attachment whose ciphertext has `n` bytes.
+pub fn plain_len(n: u64) -> u64 {
+    n.saturating_sub(n.div_ceil(CHUNK as u64 + TAG).max(1) * TAG)
 }
 
 fn file_key(k: &Key, idx: usize) -> (XChaCha20Poly1305, [u8; 19]) {
@@ -138,6 +195,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn room_keys() {
+        let (a_sk, a_pk) = keypair();
+        let (b_sk, b_pk) = keypair();
+        let k: Key = [7; 32];
+        let w = wrap(&k, "room|1", &b_pk, &a_sk, &a_pk).unwrap();
+        assert!(w.len() < 256);
+        assert_eq!(wrapped_by(&w), a_pk);
+        assert_eq!(unwrap(&w, "room|1", &b_sk).unwrap(), k);
+        assert!(unwrap(&w, "room|2", &b_sk).is_err(), "bound to its room and epoch");
+        assert!(unwrap(&w, "room|1", &a_sk).is_err(), "someone else's");
+        let (n, d) = seal_json(&k, "m1", &json!({ "text": "안녕" })).unwrap();
+        assert_eq!(open_json(&k, "m1", &n, &d).unwrap()["text"], "안녕");
+        assert!(open_json(&k, "m2", &n, &d).is_none());
+    }
+
+    #[test]
     fn body_and_file_roundtrip() {
         let (a_sk, a_pk) = keypair();
         let (b_sk, b_pk) = keypair();
@@ -162,6 +235,7 @@ mod tests {
             }
             ct.extend(s.last(last).unwrap());
             assert_eq!(ct.len() as u64, cipher_len(n as u64));
+            assert_eq!(plain_len(ct.len() as u64), n as u64);
             let mut o = FileOpener::new(&k, 2);
             let mut out = Vec::new();
             let mut rest = &ct[..];

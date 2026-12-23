@@ -1,0 +1,88 @@
+// Draws every desktop window against a made-up backend, in light and dark and at several
+// sizes; saves screenshots and fails on layout problems.
+//   node tests/ui/desktop.mjs [output folder]
+import fs from 'node:fs';
+import path from 'node:path';
+import { audit, launch, root } from './lib.mjs';
+
+const out = path.resolve(process.argv[2] || 'ui-shots');
+fs.mkdirSync(out, { recursive: true });
+const MAIN = [[940, 660], [700, 520], [360, 420]];
+const tab = (t) => ({ v: 'main', tab: t });
+const click = (sel) => (p) => p.click(sel);
+const room = async (p) => { await p.click('.roomrow'); await p.waitForSelector('.line'); await p.waitForTimeout(150); };
+const step = async (p, n) => {
+  await p.fill('input >> nth=0', 'https://relay.example.com'); await p.fill('input >> nth=1', 'ssk'); await p.click('.primary');
+  if (n > 1) await p.click('.bar .primary');
+  if (n > 2) await p.click('text=SSO로 로그인');
+  await p.waitForTimeout(100);
+};
+const CASES = [
+  ['people', tab('people'), MAIN, async (p) => { await p.click('.fold >> nth=0'); await p.hover('text=이영희 >> nth=-1'); }],
+  ['people-search', tab('people'), [[700, 520]], async (p) => { await p.fill('.find input', '김'); }],
+  ['people-address', tab('people'), [[360, 420]], async (p) => { await p.fill('.find input', 'kim@example:relay.example.com'); }],
+  ['people-menu', tab('people'), [[700, 520]], async (p) => { await p.click('text=김철수 >> nth=-1', { button: 'right' }); }],
+  ['people-empty', tab('people'), [[940, 660], [360, 420]], null, { empty: true }],
+  ['chat-list', tab('chat'), MAIN],
+  ['chat-room', tab('chat'), MAIN, room],
+  ['chat-room-e2ee', tab('chat'), [[940, 660]], async (p) => { await room(p); await p.hover('.line.me >> nth=0'); }, { e2ee: true }],
+  ['chat-write', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.click('.write .round >> nth=0'); await p.fill('.write textarea', '여러 줄\n입력\n확인'); await p.hover('.line.first:not(.me) >> nth=-1'); await p.click('.line:hover .acts button >> nth=0'); }],
+  ['chat-failed', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.fill('.write textarea', '안 가는 메시지'); await p.keyboard.press('Enter'); await p.waitForSelector('.retry'); }, { sendfail: true }],
+  ['chat-new', tab('chat'), MAIN, async (p) => { await p.click('[aria-label="새 채팅"]'); await p.click('.picklist .row >> nth=0'); await p.click('.picklist .row >> nth=1'); }],
+  ['chat-info', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.click('[aria-label="채팅방 정보"]'); }],
+  ['chat-norelay', tab('chat'), [[940, 660], [360, 420]], null, { norelay: true }],
+  ['notes', tab('notes'), MAIN],
+  ['notes-open', tab('notes'), MAIN, click('.list .row >> nth=1')],
+  ['notes-sent', tab('notes'), [[700, 520]], async (p) => { await p.click('text=보낸 함'); await p.click('.list .row >> nth=0'); }],
+  ['groups', tab('groups'), MAIN],
+  ['groups-edit', tab('groups'), [[940, 660], [360, 420]], click('text=새 그룹')],
+  ['groups-empty', tab('groups'), [[700, 520]], null, { empty: true }],
+  ['room-window', { v: 'room', conn: 'c1', room: 'team' }, [[460, 620]]],
+  ['popup', { v: 'popup', id: 'n2' }, [[420, 320]]],
+  ['popup-stranger', { v: 'popup', id: 'n3' }, [[300, 180]]],
+  ['sent', { v: 'sent', id: 's1' }, [[420, 320]]],
+  ['compose', { v: 'compose', to: ['k1', 'k2', 'p1', 'l1'], files: ['/tmp/a.txt', '/tmp/folder/'], reply: null }, [[480, 480], [360, 380]]],
+  ['compose-new', { v: 'compose', to: [], files: [], reply: null }, [[480, 480]]],
+  ['compose-group', { v: 'compose', to: [], files: [], group: 'g1' }, [[480, 500]]],
+  ['compose-failed', { v: 'compose', to: ['k1'], files: [], reply: 'n2' }, [[480, 480]], async (p) => { await p.keyboard.type('답장입니다'); await p.click('.bar .primary'); }],
+  ['pick', { v: 'pick', files: ['/tmp/a.txt', '/tmp/b.txt'] }, [[400, 560]], click('.row >> nth=3')],
+  ['recv', { v: 'recv', id: 'x', from: '김철수', count: 4, total: 9e7 }, [[360, 180]]],
+  ['settings', { v: 'settings' }, [[720, 600], [420, 420]]],
+  ...['알림과 실행', '파일', '네트워크', '릴레이 서버'].map((t, i) => [`settings-${i + 1}`, { v: 'settings' }, [[720, 600]], click(`[title="${t}"]`), { keys: true }]),
+  ['setup-1', { v: 'relaysetup' }, [[480, 600]]],
+  ['setup-2', { v: 'relaysetup' }, [[480, 600]], (p) => step(p, 1), { selfsigned: true }],
+  ['setup-3', { v: 'relaysetup' }, [[480, 600]], (p) => step(p, 2)],
+  ['setup-sso', { v: 'relaysetup' }, [[480, 600]], (p) => step(p, 3)],
+  ['toast', { v: 'toast', conn: 'c1', room: 'team', title: '배포 준비', from: '김철수', text: '네, 준비됐습니다. 그런데 한 가지만 더 확인하고 싶은 것이 있는데 잠깐 통화 가능하실까요? 급한 건 아닙니다.' }, [[340, 92]]],
+];
+
+const only = process.env.ONLY;
+const b = await launch();
+let bad = 0;
+let n = 0;
+for (const [name, view, sizes, act, mock] of CASES) {
+  if (only && !name.startsWith(only)) continue;
+  for (const [width, height] of sizes) {
+    for (const scheme of ['light', 'dark']) {
+      const page = await b.newPage({ viewport: { width, height }, colorScheme: scheme, reducedMotion: 'reduce', locale: 'ko-KR' });
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(`script error: ${e.message}`));
+      page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+      page.setDefaultTimeout(4000);
+      await page.addInitScript(`window.__MOCK=${JSON.stringify(mock || {})};window.__VIEW=${JSON.stringify(view)};`);
+      await page.addInitScript({ path: path.join(root, 'tests/ui/mock.js') });
+      await page.goto(`file://${root}/ui/index.html`);
+      await page.waitForTimeout(150);
+      try { await act?.(page); } catch (e) { errors.push(`steps: ${e.message.split('\n')[0]}`); }
+      await page.waitForTimeout(80);
+      errors.push(...(await page.evaluate(audit, { touch: false })));
+      await page.screenshot({ path: path.join(out, `${name}-${width}-${scheme}.png`) });
+      n++;
+      if (errors.length) { bad++; console.log(`✗ ${name} ${width}x${height} ${scheme}\n   ${[...new Set(errors)].slice(0, 12).join('\n   ')}`); }
+      await page.close();
+    }
+  }
+}
+await b.close();
+console.log(`${n} screens, ${bad} with problems`);
+process.exit(bad ? 1 : 0);

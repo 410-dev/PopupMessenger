@@ -90,6 +90,8 @@ pub struct Settings {
     pub auto_online: bool,
     /// Save each message's attachments into their own sub-folder.
     pub split_folders: bool,
+    /// What double-clicking someone in the main window does: "note" or "chat".
+    pub dblclick: String,
 }
 
 /// Presence. `Offline` hides this user from everyone's lists; `Dnd` still
@@ -135,6 +137,7 @@ impl Default for Settings {
             status: Status::Online,
             auto_online: true,
             split_folders: true,
+            dblclick: "note".into(),
         }
     }
 }
@@ -262,6 +265,8 @@ pub struct PeerView {
     pub username: String,
     /// Relay connection of that account.
     pub conn: String,
+    /// Another device of the user's own account.
+    pub mine: bool,
     /// "both" (LAN + relay), "lan", "relay" (relay only), "hold" (offline, the relay
     /// stores for it), "dnd" (online, do not disturb) or "off".
     pub state: &'static str,
@@ -393,6 +398,8 @@ pub struct AppState {
     /// The hidden pre-rendered window (label, page ready) in performance mode.
     pub spare: Mutex<Option<(String, bool)>>,
     pub scan: tokio::sync::Notify,
+    /// Window -> the chat room (connection, room) on screen in it while it has the focus.
+    pub viewing: Mutex<HashMap<String, (String, String)>>,
     pub relay: crate::relay::Relay,
 }
 
@@ -427,6 +434,7 @@ impl AppState {
             aliases: Mutex::new(HashMap::new()),
             spare: Mutex::new(None),
             scan: tokio::sync::Notify::new(),
+            viewing: Mutex::new(HashMap::new()),
             relay: crate::relay::Relay::load(&dir_for_relay),
         }
     }
@@ -488,12 +496,13 @@ impl AppState {
     pub fn peers(&self, online_only: bool) -> Vec<PeerView> {
         let show_host = self.settings.lock().unwrap().show_host;
         let relay = self.relay.configured();
+        let own: Vec<(String, String)> = self.relay.links().iter().map(|l| l.config()).map(|c| (c.id, c.account)).collect();
         let d = self.data.lock().unwrap();
         let mut v: Vec<PeerView> = d
             .peers
             .values()
             .filter(|p| !p.id.starts_with("r:"))
-            .map(|p| peer_view(p, &d, show_host, relay))
+            .map(|p| peer_view(p, &d, show_host, relay, &own))
             .filter(|p| p.online || !online_only)
             .collect();
         v.sort_by(|a, b| {
@@ -624,7 +633,8 @@ pub fn devices_of<'a>(d: &'a Data, acc: &'a str) -> impl Iterator<Item = &'a Pee
     d.peers.values().filter(move |p| !p.id.starts_with("r:") && p.relay_account == acc)
 }
 
-fn peer_view(p: &Peer, d: &Data, show_host: bool, relay: bool) -> PeerView {
+fn peer_view(p: &Peer, d: &Data, show_host: bool, relay: bool, own: &[(String, String)]) -> PeerView {
+    let mine = own.iter().any(|(c, a)| !a.is_empty() && *a == p.relay_account && *c == p.relay_conn);
     let lan = p.online;
     let rel = relay && p.relay_online;
     let acc = relay && !p.relay_account.is_empty();
@@ -652,7 +662,7 @@ fn peer_view(p: &Peer, d: &Data, show_host: bool, relay: bool) -> PeerView {
         id: p.id.clone(),
         name: p.name.clone(),
         display: p.name.clone(),
-        host: if show_host { p.host.clone() } else { String::new() },
+        host: if show_host || mine { p.host.clone() } else { String::new() },
         ip: if p.ip.is_empty() && acc { "릴레이".into() } else { p.ip.clone() },
         online: lan || rel,
         status,
@@ -664,6 +674,7 @@ fn peer_view(p: &Peer, d: &Data, show_host: bool, relay: bool) -> PeerView {
         account: if acc { p.relay_account.clone() } else { String::new() },
         username: if acc { p.username.clone() } else { String::new() },
         conn: if acc { p.relay_conn.clone() } else { String::new() },
+        mine,
         state,
     }
 }

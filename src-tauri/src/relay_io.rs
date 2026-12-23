@@ -369,6 +369,27 @@ pub async fn probe_in(addr: &str, tenancy: Option<&str>) -> Result<Value, String
     }))
 }
 
+/// Signing in through a browser (protocol 4.11). Without `poll`: starts, answering
+/// {url, code, poll, expires}. With it: waits up to 25 seconds for {user, pass} or {pending}.
+pub async fn app_login(url: &str, tls: bool, pin: &str, tenancy: &str, name: &str, poll: Option<&str>) -> Result<Value, String> {
+    let (mut io, _) = connect(url, tls, (!pin.is_empty()).then_some(pin)).await?;
+    hello_in(&mut io, Some(tenancy)).await?;
+    let mut req = json!({ "t": "app_login", "rid": "a", "name": name });
+    if let Some(p) = poll {
+        req["poll"] = json!(p);
+    }
+    write_frame(&mut io, &req).await?;
+    let r = read_frame(&mut io, IO_TIMEOUT).await?;
+    if r["t"] != "app_login" {
+        return Err(err_text(&r));
+    }
+    // Only a web page is ever opened.
+    if poll.is_none() && !r["url"].as_str().is_some_and(|u| u.starts_with("https://") || u.starts_with("http://")) {
+        return Err("서버가 보낸 로그인 주소가 올바르지 않습니다".into());
+    }
+    Ok(r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

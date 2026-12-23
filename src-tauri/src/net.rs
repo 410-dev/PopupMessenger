@@ -513,7 +513,7 @@ pub(crate) fn message_dir(base: &Path, sender: &str) -> PathBuf {
     base.to_path_buf()
 }
 
-pub(crate) fn sanitize(name: &str) -> String {
+pub fn sanitize(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let mut s: String = base
         .chars()
@@ -592,32 +592,10 @@ pub async fn send(
                 .collect(),
         }
     });
-    // Folders are sent as "<folder>.zip", built once here for all recipients.
-    let tmp = std::env::temp_dir().join("PopupMessenger").join(new_id());
-    let mut list: Vec<(String, String, u64)> = Vec::new(); // (file to read, name on the wire, size)
-    let mut sources: Vec<String> = Vec::new(); // what the user picked, for the sent history
-    let mut bad = String::new();
-    for (i, p) in files.iter().enumerate() {
-        let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match std::fs::metadata(p) {
-            Ok(m) if m.is_file() => list.push((p.clone(), name, m.len())),
-            Ok(m) if m.is_dir() => {
-                let _ = app.emit("send-progress", json!({ "job": job, "zip": name }));
-                let zip_name = format!("{name}.zip");
-                let (src, dst) = (PathBuf::from(p), tmp.join(i.to_string()).join(&zip_name));
-                match tauri::async_runtime::spawn_blocking(move || zip_dir(&src, &dst).map(|n| (dst, n))).await {
-                    Ok(Ok((dst, n))) => list.push((dst.to_string_lossy().into_owned(), zip_name, n)),
-                    Ok(Err(e)) => bad = format!("'{name}' 폴더를 압축하지 못했습니다: {e}"),
-                    Err(e) => bad = format!("'{name}' 폴더를 압축하지 못했습니다: {e}"),
-                }
-            }
-            _ => bad = format!("파일을 읽을 수 없습니다: {p}"),
-        }
-        if !bad.is_empty() {
-            break;
-        }
-        sources.push(p.clone());
-    }
+    let (Gathered { list, sources, tmp }, bad) = match gather(&app, &job, &files).await {
+        Ok(g) => (g, String::new()),
+        Err(e) => (Gathered::default(), e),
+    };
 
     // Route per recipient (docs/relay-protocol.md 5). A relay connection's policy comes
     // first (forced relay, blocked outsiders); otherwise the LAN is tried and a relay
@@ -778,6 +756,48 @@ pub async fn send(
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = app.emit("sent", ());
     out
+}
+
+/// Attachments ready to be read.
+#[derive(Default)]
+pub struct Gathered {
+    /// (file to read, name on the wire, size)
+    pub list: Vec<(String, String, u64)>,
+    /// What the user picked, for the sent history.
+    pub sources: Vec<String>,
+    /// Folder of the zip files made; to be removed afterwards.
+    pub tmp: PathBuf,
+}
+
+/// Checks the picked paths. Folders are sent as "<folder>.zip", built once here for
+/// all recipients.
+pub async fn gather(app: &AppHandle, job: &str, files: &[String]) -> Result<Gathered, String> {
+    let mut out = Gathered { tmp: std::env::temp_dir().join("PopupMessenger").join(new_id()), ..Default::default() };
+    for (i, p) in files.iter().enumerate() {
+        let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let r = match std::fs::metadata(p) {
+            Ok(m) if m.is_file() => Ok((p.clone(), name, m.len())),
+            Ok(m) if m.is_dir() => {
+                let _ = app.emit("send-progress", json!({ "job": job, "zip": name }));
+                let zip_name = format!("{name}.zip");
+                let (src, dst) = (PathBuf::from(p), out.tmp.join(i.to_string()).join(&zip_name));
+                match tauri::async_runtime::spawn_blocking(move || zip_dir(&src, &dst).map(|n| (dst, n))).await.map_err(es) {
+                    Ok(Ok((dst, n))) => Ok((dst.to_string_lossy().into_owned(), zip_name, n)),
+                    Ok(Err(e)) | Err(e) => Err(format!("'{name}' 폴더를 압축하지 못했습니다: {e}")),
+                }
+            }
+            _ => Err(format!("파일을 읽을 수 없습니다: {p}")),
+        };
+        match r {
+            Ok(f) => out.list.push(f),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&out.tmp);
+                return Err(e);
+            }
+        }
+        out.sources.push(p.clone());
+    }
+    Ok(out)
 }
 
 /// Zips `src` (recursively, keeping its own name as the top folder) into `dst`.
