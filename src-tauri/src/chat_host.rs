@@ -4,7 +4,7 @@ use crate::chat::Msg;
 use crate::relay::{self, Link};
 use crate::relay_io::Stream;
 use crate::state::AppState;
-use crate::{net, tray, ui};
+use crate::{net, tray};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -142,7 +142,8 @@ pub async fn use_file(app: &AppHandle, p: &Path, action: &str) -> Result<String,
     Ok(fin.to_string_lossy().into_owned())
 }
 
-/// Someone wrote: a small window in the corner, unless the room is being looked at.
+/// Someone wrote: a notification (macOS) or a small window in the corner, unless the
+/// room is being looked at.
 pub fn incoming(app: &AppHandle, conn: &str, room: &str, title: &str, m: &Msg) {
     let st = app.state::<AppState>();
     let quiet = {
@@ -159,7 +160,20 @@ pub fn incoming(app: &AppHandle, conn: &str, room: &str, title: &str, m: &Msg) {
     } else {
         m.text.chars().take(200).collect()
     };
-    ui::open_toast(app, json!({ "v": "toast", "conn": conn, "room": room, "title": title, "from": m.from_name, "text": text }));
+    let view = json!({ "v": "toast", "conn": conn, "room": room, "title": title, "from": m.from_name, "text": text });
+    #[cfg(target_os = "macos")]
+    crate::mac_notify::show(app, view);
+    #[cfg(not(target_os = "macos"))]
+    crate::ui::open_toast(app, view);
+}
+
+#[cfg(target_os = "macos")]
+pub fn has_unread(app: &AppHandle, conn: &str, room: &str) -> bool {
+    if conn == crate::lan_chat::LAN {
+        crate::lan_chat::has_unread(app, room)
+    } else {
+        crate::chat::has_unread(app, conn, room)
+    }
 }
 
 pub fn unread_changed(app: &AppHandle) {
@@ -167,5 +181,7 @@ pub fn unread_changed(app: &AppHandle) {
     let n = crate::chat::unread(app) + crate::lan_chat::unread(app);
     if LAST.swap(n, Ordering::Relaxed) != n {
         tray::refresh(app);
+        #[cfg(target_os = "macos")]
+        crate::mac_notify::sweep(app);
     }
 }

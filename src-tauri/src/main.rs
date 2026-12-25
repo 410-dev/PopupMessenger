@@ -4,6 +4,8 @@ mod chat;
 mod chat_host;
 mod e2ee;
 mod lan_chat;
+#[cfg(target_os = "macos")]
+mod mac_notify;
 mod net;
 mod relay;
 mod relay_io;
@@ -499,6 +501,14 @@ fn relay_accept_keys(app: AppHandle, id: String) {
     relay::accept_keys(&app, &id);
 }
 
+/// macOS: this app's page in System Settings > Notifications.
+#[tauri::command]
+fn open_notification_settings(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={}", app.config().identifier);
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn open_relay_setup(app: AppHandle) {
     ui::open_relay_setup(&app);
@@ -584,6 +594,7 @@ fn main() {
             relay_reconnect,
             relay_accept_keys,
             open_relay_setup,
+            open_notification_settings,
             chat::chat_status,
             chat::chat_rooms,
             chat::chat_open,
@@ -651,6 +662,8 @@ fn main() {
 
             let h = app.handle().clone();
             shell::apply(&h);
+            #[cfg(target_os = "macos")]
+            mac_notify::start(&h);
             tray::create(&h)?;
             net::start(h.clone(), tcp, udp);
             relay::rebuild_peers(&h);

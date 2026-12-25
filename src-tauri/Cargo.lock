@@ -2536,7 +2536,10 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags 2.13.2",
+ "block2",
  "objc2",
+ "objc2-core-location",
  "objc2-foundation",
 ]
 
@@ -2795,9 +2798,10 @@ dependencies = [
 
 [[package]]
 name = "popup-messenger"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "chacha20poly1305",
  "chrono",
  "crypto_box",
@@ -2806,6 +2810,9 @@ dependencies = [
  "gethostname",
  "hkdf",
  "if-addrs",
+ "objc2",
+ "objc2-foundation",
+ "objc2-user-notifications",
  "rand 0.8.8",
  "serde",
  "serde_json",
