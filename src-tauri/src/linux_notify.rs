@@ -136,14 +136,35 @@ pub fn sweep(app: &AppHandle) {
     });
 }
 
-/// Brings the window a click opened to the front. Wayland lets only a click's own token
-/// do that. On the main thread.
-pub fn raise(app: &AppHandle, label: &str) {
-    use gtk::prelude::GtkWindowExt;
-    let token = BUS.get().map(|b| std::mem::take(&mut *b.token.lock().unwrap())).unwrap_or_default();
-    let Some(w) = crate::ui::find(app, label).and_then(|w| w.gtk_window().ok()) else { return };
-    if !token.is_empty() {
-        w.set_startup_id(&token);
+/// The click's token, with which its window may take the focus. On the main thread.
+pub fn token() -> String {
+    BUS.get().map(|b| std::mem::take(&mut *b.token.lock().unwrap())).unwrap_or_default()
+}
+
+/// Wayland: the next window GDK brings to the front uses the token. (GTK's own
+/// `set_startup_id` does this for X11 only.)
+pub fn before_open(token: &str) {
+    use gtk::glib::translate::ToGlibPtr;
+    use gtk::prelude::ObjectExt;
+    #[link(name = "gdk-3")]
+    extern "C" {
+        fn gdk_wayland_display_set_startup_notification_id(display: *mut gtk::gdk::ffi::GdkDisplay, id: *const std::ffi::c_char);
     }
-    w.present();
+    let (Some(d), Ok(t)) = (gtk::gdk::Display::default(), std::ffi::CString::new(token)) else { return };
+    if !token.is_empty() && d.type_().name() == "GdkWaylandDisplay" {
+        unsafe { gdk_wayland_display_set_startup_notification_id(d.to_glib_none().0, t.as_ptr()) }
+    }
+}
+
+/// X11: the token goes to the window.
+pub fn after_open(app: &AppHandle, label: &str, token: &str) {
+    use gtk::prelude::{GtkWindowExt, ObjectExt};
+    let x11 = gtk::gdk::Display::default().is_some_and(|d| d.type_().name() == "GdkX11Display");
+    log(&format!("open {label}, x11 {x11}, token {}", !token.is_empty()));
+    if x11 && !token.is_empty() {
+        if let Some(w) = crate::ui::find(app, label).and_then(|w| w.gtk_window().ok()) {
+            w.set_startup_id(token);
+            w.present();
+        }
+    }
 }

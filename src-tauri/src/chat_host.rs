@@ -5,7 +5,7 @@ use crate::relay::{self, Link};
 use crate::relay_io::Stream;
 use crate::state::AppState;
 use crate::{net, tray};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;

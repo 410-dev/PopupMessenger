@@ -82,6 +82,10 @@ fn clicked(app: &AppHandle, key: &str) {
     let Some((conn, id)) = parse(key) else { return };
     let a = app.clone();
     let _ = app.run_on_main_thread(move || {
+        #[cfg(target_os = "linux")]
+        let token = os::token();
+        #[cfg(target_os = "linux")]
+        os::before_open(&token);
         let label = if !conn.is_empty() {
             ui::open_main(&a, "chat", json!({ "conn": conn, "room": id }));
             "main".to_string()
@@ -93,7 +97,7 @@ fn clicked(app: &AppHandle, key: &str) {
             "main".to_string()
         };
         #[cfg(target_os = "linux")]
-        os::raise(&a, &label);
+        os::after_open(&a, &label, &token);
         #[cfg(not(target_os = "linux"))]
         let _ = label;
     });
