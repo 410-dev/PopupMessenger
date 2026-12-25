@@ -696,7 +696,7 @@ pub fn chat_rooms(app: AppHandle) -> Vec<Value> {
 }
 
 /// Also without a connection: as last known.
-#[allow(dead_code)] // only macOS computers ask
+#[allow(dead_code)] // not on phones
 pub fn has_unread(app: &AppHandle, conn: &str, room: &str) -> bool {
     state(app).rooms.lock().unwrap().iter().any(|r| r.conn == conn && r.view["id"] == room && r.view["unread"].as_i64().unwrap_or(0) > 0)
 }

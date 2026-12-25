@@ -120,7 +120,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     m.append(&MenuItem::with_id(app, "inbox", inbox, true, None::<&str>)?)?;
     let chat = if chats > 0 { format!("채팅 ({chats})") } else { "채팅".into() };
     m.append(&MenuItem::with_id(app, "chat", chat, true, None::<&str>)?)?;
-    m.append(&CheckMenuItem::with_id(app, "notify", "알림 팝업", true, notify, None::<&str>)?)?;
+    m.append(&CheckMenuItem::with_id(app, "notify", "알림", true, notify, None::<&str>)?)?;
     m.append(&MenuItem::with_id(app, "scan", "다시 탐색", true, None::<&str>)?)?;
     m.append(&MenuItem::with_id(app, "settings", "설정…", true, None::<&str>)?)?;
     m.append(&PredefinedMenuItem::separator(app)?)?;

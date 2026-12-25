@@ -118,7 +118,6 @@ fn unread_in(r: &Room) -> usize {
     r.lines.iter().rev().take_while(|l| l.msg.seq > r.read).filter(|l| l.msg.from != "me" && !l.msg.deleted).count()
 }
 
-#[cfg(target_os = "macos")]
 pub fn has_unread(app: &AppHandle, room: &str) -> bool {
     state(app).rooms.lock().unwrap().iter().any(|r| r.id == room && unread_in(r) > 0)
 }

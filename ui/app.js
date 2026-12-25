@@ -835,8 +835,9 @@ async function settings() {
       h('fieldset', {}, h('legend', {}, '사용자 화면에 보이기'), check('show_mine', '내 기기'), check('show_recent', '최근 연락'), h('div', { class: 'inline', style: 'padding-left:24px' }, field('최근 연락 최대 인원', f.recent_max), h('span'))),
       h('div', { class: 'inline' }, field('사용자 목록', f.people_order), field('한 번에 표시할 사용자 수', f.people_max)),
       h('div', { class: 'mu', style: 'margin-top:-8px' }, '넘는 사람은 "더 보기"나 검색으로 찾습니다. 수를 너무 크게 하면 사용자가 많은 서버에서 느려질 수 있습니다.')]],
-    ['bell', '알림과 실행', () => [check('notify', '새 쪽지와 채팅을 화면에 띄우기', '끄면 트레이 아이콘에 빨간 점만 표시합니다'),
-      me.os === 'macos' && h('div', { class: 'mu', style: 'padding-left:24px' }, '채팅은 macOS 알림으로 띄웁니다. macOS에서 허용하지 않으면 화면 구석의 작은 창으로 대신합니다. ', h('button', { type: 'button', style: 'display:block;margin-top:8px', onclick: () => invoke('open_notification_settings').catch((x) => toast(errText(x))) }, 'macOS 알림 설정 열기')),
+    ['bell', '알림과 실행', () => [check('notify', '새 쪽지와 채팅 알리기', '끄면 트레이 아이콘에 빨간 점만 표시합니다'),
+      h('fieldset', {}, h('legend', {}, '쪽지가 오면'), radio('note_window', 'no', '알림으로 알리기', '알림을 누르면 쪽지가 열립니다', !s.note_window), radio('note_window', 'yes', '쪽지 창을 바로 띄우기', '다른 창 위에 열립니다', s.note_window)),
+      me.os !== 'linux' && h('div', {}, h('button', { type: 'button', onclick: () => invoke('open_notification_settings').catch((x) => toast(errText(x))) }, `${me.os === 'macos' ? 'macOS' : 'Windows'} 알림 설정 열기`)),
       check('autostart', '로그인할 때 자동 실행', '창을 열지 않고 트레이에서 기다립니다'), check('auto_online', '다시 시작하면 온라인으로 표시'),
       h('fieldset', {}, h('legend', {}, '메모리'), radio('mode', 'eff', '효율 모드', '창을 닫으면 메모리를 바로 돌려줍니다', !s.perf_mode), radio('mode', 'perf', '성능 모드', '창 하나를 미리 준비해 바로 엽니다. 메모리를 더 씁니다', s.perf_mode))]],
     ['folder', '파일', () => [field('받은 파일 저장 위치', h('div', { class: 'inline' }, f.download_dir, h('button', { type: 'button', onclick: async () => { const d = await invoke('pick_dir'); if (d) f.download_dir.value = d; } }, '바꾸기'))),
@@ -851,7 +852,7 @@ async function settings() {
   async function save(e) {
     e.preventDefault();
     const r = (k) => form.querySelector(`input[name=${k}]:checked`).value;
-    const n = { ...s, dblclick: r('dblclick'), perf_mode: r('mode') === 'perf', max_files: Math.max(0, parseInt(f.max_files.value, 10) || 0), max_file_gb: Math.max(0, parseFloat(f.max_file_gb.value) || 0), scan_span: Math.max(1, parseInt(f.scan_span.value, 10) || 10) };
+    const n = { ...s, dblclick: r('dblclick'), perf_mode: r('mode') === 'perf', note_window: r('note_window') === 'yes', max_files: Math.max(0, parseInt(f.max_files.value, 10) || 0), max_file_gb: Math.max(0, parseFloat(f.max_file_gb.value) || 0), scan_span: Math.max(1, parseInt(f.scan_span.value, 10) || 10) };
     for (const k of ['show_host', 'notify', 'autostart', 'context_menu', 'auto_online', 'split_folders', 'show_mine', 'show_recent']) n[k] = f[k].checked;
     const int = (k, min, max) => Math.min(max, Math.max(min, parseInt(f[k].value, 10) || s[k]));
     Object.assign(n, { recent_max: int('recent_max', 1, 30), people_max: int('people_max', 10, 1000) });

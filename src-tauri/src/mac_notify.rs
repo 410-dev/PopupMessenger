@@ -1,17 +1,15 @@
-//! macOS: "someone wrote" through the notification center (UserNotifications).
+//! macOS: the notification center (UserNotifications).
 //!
 //! Local notifications, posted by the running app: no push service and no developer
-//! account involved. Without the permission the corner window (ui::open_toast) is used.
-//! A notification's thread identifier is its room, as the JSON array [conn, room].
+//! account involved. A notification's thread identifier is its key.
 
-use crate::ui;
+use super::{clicked, fallback, log, unread, Item};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass};
 use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_user_notifications::*;
-use serde_json::{json, Value};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -40,17 +38,15 @@ define_class!(
 
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn did_receive(&self, _c: &UNUserNotificationCenter, r: &UNNotificationResponse, done: &block2::DynBlock<dyn Fn()>) {
-            if let Some((conn, room)) = room_of(&r.notification()) {
-                log("clicked");
-                let Ivars { app, started } = self.ivars();
-                let app = app.clone();
-                // Clicking may have started the app: its page has to load first.
-                let wait = Duration::from_secs(3).saturating_sub(started.elapsed());
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(wait).await;
-                    let _ = app.clone().run_on_main_thread(move || ui::open_main(&app, "chat", json!({ "conn": conn, "room": room })));
-                });
-            }
+            let key = key_of(&r.notification());
+            let Ivars { app, started } = self.ivars();
+            let app = app.clone();
+            // Clicking may have started the app: its page has to load first.
+            let wait = Duration::from_secs(3).saturating_sub(started.elapsed());
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(wait).await;
+                clicked(&app, &key);
+            });
             done.call(());
         }
     }
@@ -62,14 +58,8 @@ fn center() -> Option<Retained<UNUserNotificationCenter>> {
     Some(UNUserNotificationCenter::currentNotificationCenter())
 }
 
-fn room_of(n: &UNNotification) -> Option<(String, String)> {
-    serde_json::from_str(&n.request().content().threadIdentifier().to_string()).ok()
-}
-
-fn log(what: &str) {
-    if crate::profile().is_some() {
-        eprintln!("notify: {what}");
-    }
+fn key_of(n: &UNNotification) -> String {
+    n.request().content().threadIdentifier().to_string()
 }
 
 /// Before the app has finished launching, so that a click which started it arrives.
@@ -86,51 +76,44 @@ pub fn start(app: &AppHandle) {
         log(&format!("allowed={} {e}", ok.as_bool()));
     });
     center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &asked);
-    if crate::profile().is_some() && std::env::var_os("POPUPMESSENGER_NOTIFY_TEST").is_some() {
-        test(app.clone());
-    }
 }
 
-/// `view`: what the corner window would show ({conn, room, title, from, text}).
-pub fn show(app: &AppHandle, view: Value) {
-    let Some(center) = center() else { return ui::open_toast(app, view) };
+pub fn show(app: &AppHandle, item: Item) {
+    let Some(center) = center() else { return fallback(app, item) };
     let app = app.clone();
     let checked = RcBlock::new(move |s: NonNull<UNNotificationSettings>| {
         let status = unsafe { s.as_ref() }.authorizationStatus();
         if status == UNAuthorizationStatus::Authorized || status == UNAuthorizationStatus::Provisional {
-            post(&app, &view);
+            post(&app, &item);
         } else {
-            log("not allowed, corner window instead");
-            ui::open_toast(&app, view.clone());
+            log("not allowed");
+            fallback(&app, item.clone());
         }
     });
     center.getNotificationSettingsWithCompletionHandler(&checked);
 }
 
-fn post(app: &AppHandle, view: &Value) {
+fn post(app: &AppHandle, item: &Item) {
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let s = |k: &str| NSString::from_str(view[k].as_str().unwrap_or(""));
     let c = UNMutableNotificationContent::new();
-    c.setTitle(&s("from"));
-    c.setSubtitle(&s("title"));
-    c.setBody(&s("text"));
+    c.setTitle(&NSString::from_str(&item.from));
+    c.setSubtitle(&NSString::from_str(&item.title));
+    c.setBody(&NSString::from_str(&item.text));
     c.setSound(Some(&UNNotificationSound::defaultSound()));
-    c.setThreadIdentifier(&NSString::from_str(&json!([view["conn"], view["room"]]).to_string()));
+    c.setThreadIdentifier(&NSString::from_str(&item.key));
     let id = format!("{}-{}", crate::state::now_ms(), SEQ.fetch_add(1, Ordering::Relaxed));
     let r = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&id), &c, None);
-    let (app, view) = (app.clone(), view.clone());
+    let (app, item) = (app.clone(), item.clone());
     let added = RcBlock::new(move |e: *mut NSError| match unsafe { e.as_ref() } {
         None => log("posted"),
         Some(e) => {
             log(&format!("failed: {}", e.localizedDescription()));
-            ui::open_toast(&app, view.clone());
+            fallback(&app, item.clone());
         }
     });
     UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&r, Some(&added));
 }
 
-/// Takes the notifications of rooms read meanwhile (here or on another device) or
-/// deleted out of the notification center.
 pub fn sweep(app: &AppHandle) {
     let Some(center) = center() else { return };
     let app = app.clone();
@@ -138,7 +121,7 @@ pub fn sweep(app: &AppHandle) {
         let all = unsafe { all.as_ref() };
         let gone: Vec<_> = all
             .iter()
-            .filter(|n| room_of(n).is_some_and(|(conn, room)| !crate::chat_host::has_unread(&app, &conn, &room)))
+            .filter(|n| !unread(&app, &key_of(n)))
             .map(|n| n.request().identifier())
             .collect();
         log(&format!("{} in the center, {} read", all.count(), gone.len()));
@@ -147,22 +130,4 @@ pub fn sweep(app: &AppHandle) {
         }
     });
     center.getDeliveredNotificationsWithCompletionHandler(&listed);
-}
-
-/// POPUPMESSENGER_NOTIFY_TEST, in a test profile: a few notifications, then what is left of them.
-fn test(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        for i in 1..=6 {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            show(&app, json!({ "v": "toast", "conn": "lan", "room": "testroom", "from": "김철수", "title": "배포 준비", "text": format!("알림 시험 {i}") }));
-        }
-        // "hold": they stay, to be clicked.
-        if std::env::var("POPUPMESSENGER_NOTIFY_TEST").is_ok_and(|v| v == "hold") {
-            return;
-        }
-        for _ in 0..2 {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            sweep(&app);
-        }
-    });
 }

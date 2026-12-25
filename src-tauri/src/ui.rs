@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindow,
 /// Delay before preparing the next spare, so it does not compete with the window being shown.
 const REWARM_DELAY: Duration = Duration::from_millis(1500);
 
-fn find(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
+pub fn find(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
     let real = app.state::<AppState>().aliases.lock().unwrap().get(label).cloned();
     app.get_webview_window(real.as_deref().unwrap_or(label))
 }
@@ -267,7 +267,8 @@ pub fn open_room(app: &AppHandle, conn: &str, room: &str) {
     open(app, &format!("room-{conn}-{room}"), json!({ "v": "room", "conn": conn, "room": room }), "채팅", (460.0, 620.0), false);
 }
 
-/// "Someone wrote", in the corner of the screen. Takes no focus and goes away by itself;
+/// "Someone wrote", in the corner of the screen, where notify.rs cannot use the
+/// system's notifications. Takes no focus and goes away by itself;
 /// a newer one takes its place.
 pub fn open_toast(app: &AppHandle, view: Value) {
     const W: f64 = 340.0;

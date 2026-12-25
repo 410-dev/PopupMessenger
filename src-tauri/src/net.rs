@@ -553,12 +553,14 @@ pub(crate) fn deliver(app: &AppHandle, m: Message) {
     let st = app.state::<AppState>();
     let id = m.id.clone();
     st.push_message(m);
-    let popup = {
+    let (tell, window) = {
         let s = st.settings.lock().unwrap();
-        s.notify && s.status != Status::Dnd
+        (s.notify && s.status != Status::Dnd, s.note_window)
     };
-    if popup {
+    if tell && window {
         ui::open_popup(app, &id);
+    } else if tell {
+        crate::notify::note(app, &id);
     }
     tray::refresh(app);
     let _ = app.emit("inbox", ());

@@ -27,11 +27,13 @@ jobs:
         shell: pwsh
       - name: Start it and look at the main window
         shell: pwsh
-        env: { POPUPMESSENGER_PROFILE: smoke, POPUPMESSENGER_CDP_PORT: "9222" }
+        env: { POPUPMESSENGER_PROFILE: smoke, POPUPMESSENGER_CDP_PORT: "9222", POPUPMESSENGER_NOTIFY_TEST: hold }
         run: |
-          Start-Process src-tauri/target/release/popup-messenger.exe
+          Start-Process src-tauri/target/release/popup-messenger.exe -RedirectStandardError notify.log
           Start-Sleep 20
           node tests/smoke-cdp.mjs 9222 smoke-windows.png
+          if ($LASTEXITCODE) { exit 1 }
+          ./tests/smoke-toast.ps1 notify.log smoke-windows-toast.png
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -39,6 +41,8 @@ jobs:
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
             smoke-windows.png
+            smoke-windows-toast.png
+            notify.log
           if-no-files-found: error
   linux:
     # The oldest supported system: an AppImage runs on this glibc and newer.

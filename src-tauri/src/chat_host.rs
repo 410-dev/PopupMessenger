@@ -142,8 +142,7 @@ pub async fn use_file(app: &AppHandle, p: &Path, action: &str) -> Result<String,
     Ok(fin.to_string_lossy().into_owned())
 }
 
-/// Someone wrote: a notification (macOS) or a small window in the corner, unless the
-/// room is being looked at.
+/// Someone wrote: a notification, unless the room is being looked at.
 pub fn incoming(app: &AppHandle, conn: &str, room: &str, title: &str, m: &Msg) {
     let st = app.state::<AppState>();
     let quiet = {
@@ -153,27 +152,9 @@ pub fn incoming(app: &AppHandle, conn: &str, room: &str, title: &str, m: &Msg) {
     if quiet || st.viewing.lock().unwrap().values().any(|v| v.0 == conn && v.1 == room) {
         return;
     }
-    let text = if m.locked {
-        "암호화된 메시지".to_string()
-    } else if m.text.is_empty() {
-        m.files.iter().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>().join(", ")
-    } else {
-        m.text.chars().take(200).collect()
-    };
-    let view = json!({ "v": "toast", "conn": conn, "room": room, "title": title, "from": m.from_name, "text": text });
-    #[cfg(target_os = "macos")]
-    crate::mac_notify::show(app, view);
-    #[cfg(not(target_os = "macos"))]
-    crate::ui::open_toast(app, view);
-}
-
-#[cfg(target_os = "macos")]
-pub fn has_unread(app: &AppHandle, conn: &str, room: &str) -> bool {
-    if conn == crate::lan_chat::LAN {
-        crate::lan_chat::has_unread(app, room)
-    } else {
-        crate::chat::has_unread(app, conn, room)
-    }
+    let files: Vec<&str> = m.files.iter().filter_map(|f| f["name"].as_str()).collect();
+    let text = if m.locked { "암호화된 메시지" } else { &m.text };
+    crate::notify::chat(app, conn, room, title, &m.from_name, text, &files);
 }
 
 pub fn unread_changed(app: &AppHandle) {
@@ -181,7 +162,6 @@ pub fn unread_changed(app: &AppHandle) {
     let n = crate::chat::unread(app) + crate::lan_chat::unread(app);
     if LAST.swap(n, Ordering::Relaxed) != n {
         tray::refresh(app);
-        #[cfg(target_os = "macos")]
-        crate::mac_notify::sweep(app);
+        crate::notify::sweep(app);
     }
 }

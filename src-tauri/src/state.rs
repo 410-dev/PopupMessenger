@@ -70,6 +70,8 @@ pub struct Settings {
     /// Show peers' computer names in the tray and recipient lists.
     pub show_host: bool,
     pub notify: bool,
+    /// A new note opens in a window of its own instead of a notification.
+    pub note_window: bool,
     pub autostart: bool,
     pub max_files: u32,
     pub max_file_gb: f64,
@@ -137,6 +139,7 @@ impl Default for Settings {
             name_custom: false,
             show_host: false,
             notify: true,
+            note_window: false,
             autostart: true,
             max_files: 10,
             max_file_gb: 10.0,

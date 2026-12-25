@@ -4,9 +4,8 @@ mod chat;
 mod chat_host;
 mod e2ee;
 mod lan_chat;
-#[cfg(target_os = "macos")]
-mod mac_notify;
 mod net;
+mod notify;
 mod relay;
 mod relay_io;
 mod shell;
@@ -322,6 +321,7 @@ fn get_message(app: AppHandle, id: String) -> Option<Message> {
     if changed {
         st.save_data();
         tray::refresh(&app);
+        notify::sweep(&app);
         let _ = app.emit("inbox", ());
     }
     Some(m)
@@ -338,6 +338,7 @@ fn delete_message(app: AppHandle, id: String) {
     st.data.lock().unwrap().inbox.retain(|m| m.id != id);
     st.save_data();
     tray::refresh(&app);
+    notify::sweep(&app);
     let _ = app.emit("inbox", ());
 }
 
@@ -347,6 +348,7 @@ fn mark_all_read(app: AppHandle) {
     st.data.lock().unwrap().inbox.iter_mut().for_each(|m| m.read = true);
     st.save_data();
     tray::refresh(&app);
+    notify::sweep(&app);
     let _ = app.emit("inbox", ());
 }
 
@@ -501,11 +503,15 @@ fn relay_accept_keys(app: AppHandle, id: String) {
     relay::accept_keys(&app, &id);
 }
 
-/// macOS: this app's page in System Settings > Notifications.
+/// This app's page in the system's notification settings.
 #[tauri::command]
 fn open_notification_settings(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let url = format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={}", app.config().identifier);
+    let url = match std::env::consts::OS {
+        "macos" => format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={}", app.config().identifier),
+        "windows" => "ms-settings:notifications".to_string(),
+        _ => return Err("데스크톱 환경의 설정에서 알림을 여세요".into()),
+    };
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
@@ -662,8 +668,7 @@ fn main() {
 
             let h = app.handle().clone();
             shell::apply(&h);
-            #[cfg(target_os = "macos")]
-            mac_notify::start(&h);
+            notify::start(&h);
             tray::create(&h)?;
             net::start(h.clone(), tcp, udp);
             relay::rebuild_peers(&h);
