@@ -125,16 +125,24 @@ fn log(what: &str) {
 }
 
 /// POPUPMESSENGER_NOTIFY_TEST, in a test profile: a few notifications, then what is left
-/// of them ("hold": they stay, to be clicked).
+/// of them ("hold": they stay, to be clicked; "note": a received note).
 fn test(app: AppHandle) {
     use std::time::Duration;
-    let hold = std::env::var("POPUPMESSENGER_NOTIFY_TEST").is_ok_and(|v| v == "hold");
+    let mode = std::env::var("POPUPMESSENGER_NOTIFY_TEST").unwrap_or_default();
     tauri::async_runtime::spawn(async move {
+        if mode == "note" {
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            let m = json!({ "id": format!("test{}", crate::state::now_ms()), "from_id": "test", "from_name": "김철수", "from_ip": "", "text": "쪽지 시험", "files": [], "ts": crate::state::now_ms(), "read": false });
+            if let Ok(m) = serde_json::from_value(m) {
+                crate::net::deliver(&app, m);
+            }
+            return;
+        }
         for i in 1..=3 {
             tokio::time::sleep(Duration::from_secs(8)).await;
             chat(&app, "lan", "testroom", "배포 준비", "김철수", &format!("알림 시험 {i} <b>&amp;"), &[]);
         }
-        if !hold {
+        if mode != "hold" {
             tokio::time::sleep(Duration::from_secs(10)).await;
             sweep(&app);
             tokio::time::sleep(Duration::from_secs(3)).await;

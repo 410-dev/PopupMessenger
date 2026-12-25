@@ -1,0 +1,20 @@
+name: tmp-toast
+on: { push: { branches: [native-notify], paths: [".github/workflows/tmp-toast.yml", "tests/smoke-toast.ps1"] } }
+permissions: { contents: read, actions: read }
+jobs:
+  toast:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}", POPUPMESSENGER_PROFILE: smoke, POPUPMESSENGER_NOTIFY_TEST: hold }
+        run: |
+          gh run download 51800089716 -n windows -D w
+          Start-Process (Get-ChildItem w -Recurse -Filter *setup.exe).FullName '/S' -Wait
+          $exe = (Get-ChildItem $env:LOCALAPPDATA\PopupMessenger -Recurse -Filter popup-messenger.exe).FullName
+          Start-Process $exe -RedirectStandardError notify.log
+          Start-Sleep 30
+          ./tests/smoke-toast.ps1 notify.log t.png
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: t, path: t.png }

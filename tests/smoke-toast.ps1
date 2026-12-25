@@ -1,4 +1,4 @@
-# Checks that the running app's test notifications (POPUPMESSENGER_NOTIFY_TEST) reached
+﻿# Checks that the running app's test notifications (POPUPMESSENGER_NOTIFY_TEST) reached
 # Windows, and that clicking one gets back to the app.  smoke-toast.ps1 <log> <picture>
 param([string]$Log, [string]$Picture)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
@@ -13,11 +13,14 @@ function Find-Toast {
     if ($t) { return $t }
   }
 }
+# The entry in the open notification center: the smallest clickable thing with our text.
 function Find-InCenter {
-  $c = New-Object System.Windows.Automation.PropertyCondition($auto::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
-  foreach ($w in $auto::RootElement.FindAll($tree::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
-    if ($w.Current.ClassName -notin 'Windows.UI.Core.CoreWindow', 'ControlCenterWindow') { continue }
-    foreach ($i in $w.FindAll($tree::Descendants, $c)) { if ($i.Current.Name -match 'PopupMessenger') { return $i } }
+  $any = [System.Windows.Automation.Condition]::TrueCondition
+  foreach ($w in $auto::RootElement.FindAll($tree::Children, $any)) {
+    if ($w.Current.ClassName -match 'Tauri|Console|CASCADIA|Progman|Shell_TrayWnd') { continue }
+    foreach ($e in $w.FindAll($tree::Descendants, $any)) {
+      if ($e.Current.Name -match '김철수' -and -not $e.Current.BoundingRectangle.IsEmpty) { $script:where = "$($w.Current.ClassName) / $($e.Current.ClassName)"; return $e }
+    }
   }
 }
 # A banner; or, when Windows is in "do not disturb" (as on GitHub), the notification center.
@@ -32,13 +35,10 @@ $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
 [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
 $bmp.Save((Join-Path (Get-Location) $Picture))
 if ($toast) {
-  "toast: $($toast.Current.Name)"
-  $p = $null
-  if ($toast.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke() } else {
-    $r = $toast.Current.BoundingRectangle
-    Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, System.IntPtr e);'
-    [void][W.U]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); [W.U]::mouse_event(2, 0, 0, 0, 0); [W.U]::mouse_event(4, 0, 0, 0, 0)
-  }
+  "toast: $($toast.Current.Name) [$where]"
+  $r = $toast.Current.BoundingRectangle
+  Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, System.IntPtr e);'
+  [void][W.U]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); [W.U]::mouse_event(2, 0, 0, 0, 0); [W.U]::mouse_event(4, 0, 0, 0, 0)
   Start-Sleep 3
 } else { 'no toast on the screen' }
 Get-Content $Log

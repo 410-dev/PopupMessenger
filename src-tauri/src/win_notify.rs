@@ -43,7 +43,9 @@ pub fn show(app: &AppHandle, i: Item) {
 fn post(app: &AppHandle, i: &Item) -> windows::core::Result<()> {
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let id = ID.get().ok_or_else(windows::core::Error::empty)?;
-    let texts: String = [&i.from, &i.title, &i.text].into_iter().filter(|t| !t.is_empty()).map(|t| format!("<text>{}</text>", escape(t))).collect();
+    // Two lines: the notification center shows no third one until it is unfolded.
+    let head = if i.title.is_empty() { i.from.clone() } else { format!("{} · {}", i.from, i.title) };
+    let texts = format!("<text>{}</text><text>{}</text>", escape(&head), escape(&i.text));
     let doc = XmlDocument::new()?;
     doc.LoadXml(&HSTRING::from(format!(
         "<toast><visual><binding template=\"ToastGeneric\">{texts}</binding></visual><audio src=\"ms-winsoundevent:Notification.IM\"/></toast>"
