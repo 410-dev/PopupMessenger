@@ -211,12 +211,28 @@ main > * { animation: turn .22s var(--out); }
 .settings nav button { display: flex; align-items: center; gap: 9px; border: 0; background: none; text-align: left; color: var(--mu); padding: 0 11px; height: 34px; }
 .settings nav button.on { background: var(--sel); color: var(--ac); font-weight: 600; }
 .settings nav .version { margin-top: auto; padding: 0 11px; font-size: 11px; color: var(--mu); }
-.settings form { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.settings .page { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; }
-.settings h2 { margin: 0; font-size: 16px; }
-.settings .bar { padding: 12px 24px; border-top: 1px solid var(--bd); }
-.settings fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
-.settings legend { padding: 0; margin-bottom: 8px; font-size: 12px; color: var(--mu); }
+.settings .pages { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.settings .page { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px 24px; display: flex; flex-direction: column; gap: 12px; }
+.settings .page > * { flex: none; }
+.settings .page:not([hidden]) { animation: turn .22s var(--out); }
+.settings h2 { margin: 0 0 4px 4px; font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.settings h3 { margin: 0; font-size: 14px; }
+.settings .card { gap: 12px; padding: 16px 18px; }
+.settings .small, .switch small { font-size: 12px; }
+.settings .seg button { min-width: 0; padding: 0 4px; }
+.settings .face { display: flex; align-items: center; gap: 13px; --ring: var(--raise); }
+.settings .face .avatar { width: 46px; height: 46px; font-size: 18px; }
+.settings .face .main { flex: 1; min-width: 0; }
+.settings .face b { display: block; font-size: 15px; }
+.settings .self0 { align-self: flex-start; }
+.switch { display: flex; align-items: center; gap: 14px; min-height: 26px; }
+.switch > span { flex: 1; min-width: 0; }
+.switch small { display: block; color: var(--mu); }
+.switch input[type=number]:not([type=checkbox], [type=radio]) { flex: none; width: 92px; text-align: right; }
+.switch input[type=checkbox] { position: relative; width: 40px; height: 24px; border: 0; border-radius: 12px; background: color-mix(in srgb, var(--mu) 45%, var(--bg)); transition: background-color .2s; }
+.switch input[type=checkbox]::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 9px; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 30%); transition: left .34s var(--spring); }
+.switch input[type=checkbox]:checked { background: var(--fill); }
+.switch input[type=checkbox]:checked::after { left: 19px; }
 @container app (max-width: 559px) { .settings nav { width: 46px; padding: 12px 5px; } .settings nav button { font-size: 0; gap: 0; padding: 0; justify-content: center; } .settings nav .version { display: none; } .settings .page { padding: 16px; } }
 .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; align-items: baseline; }
 .kv > span:nth-child(odd) { color: var(--mu); }
@@ -286,6 +302,9 @@ main > * { animation: turn .22s var(--out); }
 [data-next] .settings nav { margin: 12px 0 12px 12px; border-radius: 22px; }
 [data-next] .settings nav button { border-radius: 14px; }
 [data-next] .settings nav button.on { background: color-mix(in srgb, var(--ac) 15%, transparent); }
-[data-next] .settings .bar { border-top: 0; }
+[data-next] .settings .card, [data-next] .settings .conn { border: 0; border-radius: 22px; box-shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 4px 18px rgb(30 40 90 / 6%); }
+[data-next] .settings :is(input[type=number], label.f input, label.f textarea):not([type=checkbox], [type=radio]) { border-color: transparent; border-radius: 12px; background: var(--panel); }
+[data-next] .settings :is(input[type=number], label.f input, label.f textarea):not([type=checkbox], [type=radio]):focus { border-color: var(--ac); }
+[data-next] .switch input[type=checkbox]:checked { background: #28a745; }
 @container app (max-width: 679px) { [data-next] .split { padding: 0 10px 10px; } [data-next] .stage .note > .bar { padding-right: 0; } }
 @media (max-height: 480px) { [data-next] .room.tall { --head: 58px; } [data-next] .whom .avatar { width: 38px; height: 38px; font-size: 16px; } }

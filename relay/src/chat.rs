@@ -814,7 +814,7 @@ fn commit(tn: &Tenant, me: &str, device: &str, d: &Draft) -> R<Value> {
         (member_ids(&db, &d.room), message(&db, &d.id), title)
     };
     tell(tn, &members, &json!({ "t": "event", "e": "chat", "room": d.room, "msg": msg }), "");
-    push::chat(tn, me, &d.room, &title);
+    push::chat(tn, me, &d.room, &title, &serde_json::from_str(&d.body).unwrap_or_default());
     Ok(json!({ "t": "chat_sent", "msg": msg }))
 }
 

@@ -21,6 +21,7 @@ import android.webkit.WebView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -69,7 +70,10 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
             val js = "window.__pmInsets && window.__pmInsets(%.1f,%.1f,%.1f,%.1f,%.1f)".format(
                 java.util.Locale.ROOT, bars.top / d, bars.bottom / d, bars.left / d, bars.right / d, ime.bottom / d)
             webView.post { webView.evaluateJavascript(js, null) }
-            ViewCompat.onApplyWindowInsets(v, insets)
+            // The page makes room for the keyboard. A newer WebView (139 on) that hears of it
+            // too shrinks what is visible once more and pushes the page up, header and all.
+            val rest = WindowInsetsCompat.Builder(insets).setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE).build()
+            ViewCompat.onApplyWindowInsets(v, rest)
         }
         webView.post { ViewCompat.requestApplyInsets(webView) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

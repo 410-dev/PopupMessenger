@@ -230,6 +230,7 @@ label.check small { display: block; color: var(--mu); }
 [data-next] .layer > .top { border-bottom: 0; }
 [data-next] .layer:not(.modal) > .scroll { background: var(--panel); }
 [data-next][data-oled] .layer:not(.modal) > .scroll { background: var(--bg); }
+[data-next] .layer:not(.modal) > .scroll:has(> .compose-text) { background: var(--bg); }
 [data-next] .card { border: 0; border-radius: 26px; padding: 18px; }
 [data-next] .btn { border-radius: 24px; }
 [data-next] .btn.small { border-radius: 20px; }

@@ -35,6 +35,8 @@ pub struct Settings {
     pub signature: String,
     /// What tapping someone does: "note" or "chat".
     pub tap: String,
+    /// The tab the app opens on: "people", "chat", "notes" or "groups".
+    pub start_tab: String,
 }
 
 impl Default for Settings {
@@ -48,6 +50,7 @@ impl Default for Settings {
             max_file_mb: 1024,
             signature: String::new(),
             tap: "note".into(),
+            start_tab: "people".into(),
         }
     }
 }

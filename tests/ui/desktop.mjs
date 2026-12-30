@@ -32,22 +32,14 @@ const CASES = [
   ['chat-typing', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.evaluate(() => window.__emit('chat-typing', { conn: 'c1', room: 'team', account: 'kim' })); await p.waitForSelector('.dots'); }],
   ['chat-reply', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.hover('.line.first:not(.me) >> nth=-1'); await p.click('.line:hover .acts button >> nth=0'); await p.click('[aria-label="파일 첨부"]'); await p.waitForSelector('.fchip img'); }],
   ['chat-nopicture', tab('chat'), [[700, 520]], room, { nopic: true }],
-  ['oled-chat', tab('chat'), [[940, 660]], room, { theme: { mode: 'oled' } }],
-  ['next-people', tab('people'), MAIN, null, { theme: { next: true } }],
-  ['next-chat', tab('chat'), MAIN, room, { theme: { next: true } }],
-  ['next-oled', tab('chat'), [[940, 660]], room, { theme: { mode: 'oled', next: true } }],
-  ['next-notes', tab('notes'), MAIN, click('.list .row >> nth=1'), { theme: { mode: 'dark', next: true } }],
-  ['next-groups', tab('groups'), [[440, 780]], null, { theme: { next: true } }],
-  ['next-list', tab('chat'), [[440, 780], [360, 420]], null, { theme: { next: true } }],
-  ['next-lan', tab('chat'), MAIN, async (p) => { await p.click('.roomrow:has(.tag.lan)'); await p.waitForSelector('.line'); await p.waitForTimeout(200); }, { theme: { next: true } }],
-  ['next-window', { v: 'room', conn: 'c1', room: 'team' }, [[460, 620]], null, { theme: { next: true } }],
-  ['next-popup', { v: 'popup', id: 'n2' }, [[420, 320]], null, { theme: { next: true } }],
-  ['next-menu', tab('chat'), [[700, 520]], async (p) => { await p.click('.roomrow >> nth=0', { button: 'right' }); await p.waitForSelector('.float'); }, { theme: { next: true } }],
-  ['next-settings', { v: 'settings' }, [[720, 600]], click('[title="모양"]'), { theme: { next: true } }],
+  ['oled-chat', tab('chat'), [[940, 660]], room, { theme: 'oled' }],
+  ['dark-chat', tab('chat'), [[940, 660]], room, { theme: 'dark' }],
+  ['dark-settings', { v: 'settings' }, [[720, 600]], click('[title="모양"]'), { theme: 'dark' }],
+  ['dark-notes', tab('notes'), MAIN, click('.list .row >> nth=1'), { theme: 'dark' }],
   ['chat-menu', tab('chat'), [[440, 780], [360, 420]], async (p) => { await p.click('.roomrow >> nth=0', { button: 'right' }); await p.waitForSelector('.float'); }],
   ['chat-delete', tab('chat'), [[440, 780]], async (p) => { await p.click('.roomrow >> nth=0', { button: 'right' }); await p.click('text=채팅방 삭제하기'); }],
   ['chat-rename', tab('chat'), [[440, 780]], async (p) => { await p.click('text=최수진', { button: 'right' }); await p.click('text=채팅방 이름 설정'); }],
-  ['chat-lan', tab('chat'), [[440, 780], [940, 660]], async (p) => { await p.click('.roomrow:has(.tag.lan)'); await p.waitForSelector('.line'); }],
+  ['chat-lan', tab('chat'), MAIN, async (p) => { await p.click('.roomrow:has(.tag.lan)'); await p.waitForSelector('.line'); }],
   ['people-crowd', tab('people'), [[440, 780]], async (p) => { const n = await p.locator('.list .row').count(); if (n > 140) throw new Error(`${n} rows drawn`); }, { crowd: 1500 }],
   ['people-plain', tab('people'), [[440, 780]], null, { settings: { show_mine: false, show_recent: false, people_order: 'hide_lan', people_max: 10 }, crowd: 30 }],
   ['chat-new', tab('chat'), MAIN, async (p) => { await p.click('[aria-label="새 채팅"]'); await p.click('.picklist .row >> nth=0'); await p.click('.picklist .row >> nth=1'); }],
@@ -69,7 +61,29 @@ const CASES = [
   ['compose-failed', { v: 'compose', to: ['k1'], files: [], reply: 'n2' }, [[480, 480]], async (p) => { await p.keyboard.type('답장입니다'); await p.click('.bar .primary'); }],
   ['pick', { v: 'pick', files: ['/tmp/a.txt', '/tmp/b.txt'] }, [[400, 560]], click('.row >> nth=3')],
   ['recv', { v: 'recv', id: 'x', from: '김철수', count: 4, total: 9e7 }, [[360, 180]]],
+  ['start-tab', { v: 'main', tab: '' }, [[440, 780]], async (p) => { if (!(await p.textContent('.tabs .on')).startsWith('쪽지')) throw new Error('opens on another tab'); }, { settings: { start_tab: 'notes' } }],
+  // Following the system: dark is OLED black.
+  ['system-theme', tab('people'), [[440, 780]], async (p) => {
+    const got = await p.evaluate(() => [matchMedia('(prefers-color-scheme: dark)').matches, document.documentElement.hasAttribute('data-oled'), document.documentElement.hasAttribute('data-next')]);
+    if (got[0] !== got[1] || !got[2]) throw new Error(`${got}`);
+    await p.emulateMedia({ colorScheme: got[0] ? 'light' : 'dark' });
+    await p.waitForTimeout(800);
+    if (await p.evaluate(() => document.documentElement.hasAttribute('data-oled')) === got[0]) throw new Error('does not follow');
+  }],
   ['settings', { v: 'settings' }, [[720, 600], [420, 420]]],
+  ['settings-apply', { v: 'settings' }, [[720, 600]], async (p) => {
+    const saved = () => p.evaluate(() => window.__calls.filter((c) => c[0] === 'save_settings').map((c) => c[1].s).pop());
+    await p.fill('.settings .f input', '송호연'); await p.keyboard.press('Enter'); await p.waitForTimeout(60);
+    if ((await saved())?.name !== '송호연' || await p.textContent('.face b') !== '송호연') throw new Error('name');
+    await p.click('[title="모양"]'); await p.click('[aria-label="첫 화면"] >> text=채팅'); await p.waitForTimeout(60);
+    if ((await saved()).start_tab !== 'chat') throw new Error('first screen');
+    await p.click('text=내 기기 보이기'); await p.waitForTimeout(60);
+    const s = await saved();
+    if (s.show_mine !== false || s.name !== '송호연') throw new Error('switch');
+    await p.click('text=OLED 블랙');
+    if (await p.evaluate(() => localStorage.getItem('pm.theme')) !== 'oled') throw new Error('theme');
+    await p.waitForTimeout(300);
+  }],
   ...['모양', '알림과 실행', '파일', '네트워크', '릴레이 서버'].map((t, i) => [`settings-${i + 1}`, { v: 'settings' }, [[720, 600]], click(`[title="${t}"]`), { keys: true }]),
   ['setup-1', { v: 'relaysetup' }, [[480, 600]]],
   ['setup-2', { v: 'relaysetup' }, [[480, 600]], (p) => step(p, 1), { selfsigned: true }],

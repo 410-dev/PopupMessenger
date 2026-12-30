@@ -5,7 +5,7 @@
   const desk = T0.core.invoke;
   const calls = window.__calls;
   const st = (s) => ({ both: 'online', lan: 'online', relay: 'online' }[s] || s);
-  const settings = { id: 'self', name: '송호영', status: 'online', popup: true, max_files: 10, max_file_mb: 1024, signature: '송호영 드림', tap: 'note' };
+  const settings = { id: 'self', name: '송호영', status: 'online', popup: true, max_files: 10, max_file_mb: 1024, signature: '송호영 드림', tap: 'note', start_tab: 'people', ...(opt.settings || {}) };
   const relay = async () => {
     const r = await desk('relay_info');
     const list = r.conns.map((c) => ({ ...c, label: c.tenancy_name, features: ['chat'], push: [], ...(opt.conn || {}) }));

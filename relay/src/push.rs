@@ -7,7 +7,9 @@
 //!   `PUSH_APNS_TEAM_ID`, optional `PUSH_APNS_TOPIC` (bundle ID) and
 //!   `PUSH_APNS_SANDBOX=1` for development builds.
 //!
-//! Google and Apple only learn that something arrived and who sent it, never what it says.
+//! A chat's notification shows what was written, so Google and Apple get the beginning of
+//! it. Not where messages are end-to-end encrypted (this server cannot read them), and not
+//! for notes: there they only learn that something arrived and who sent it.
 
 use crate::store::now_ms;
 use crate::tenant::Tenant;
@@ -19,6 +21,8 @@ use serde_json::{json, Value};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+/// Characters of a message in its notification.
+const PREVIEW: usize = 200;
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 
 struct Fcm {
@@ -208,7 +212,7 @@ pub fn platforms() -> Vec<&'static str> {
 
 struct Note {
     title: String,
-    body: &'static str,
+    body: String,
     kind: &'static str,
     tenancy: String,
     room: String,
@@ -241,14 +245,27 @@ pub fn register(tn: &Tenant, device: &str, platform: &str, token: &str) -> Resul
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// What a chat message says, shortened; without text the names of its files.
+fn preview(body: &Value) -> String {
+    let plain = body["enc"].as_str().unwrap_or("none") == "none";
+    let text = body["text"].as_str().unwrap_or("").trim();
+    let names: Vec<&str> = body["names"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let s = if text.is_empty() { names.join(", ") } else { text.to_string() };
+    if !plain || s.is_empty() {
+        return "새 메시지를 보냈습니다".into();
+    }
+    // Google and Apple take 4 KB for everything.
+    if s.chars().count() > PREVIEW { s.chars().take(PREVIEW).chain(['…']).collect() } else { s }
+}
+
 /// A chat message: to members' phones that are not connected, unless they muted the room.
-pub fn chat(tn: &Tenant, from: &str, room: &str, sender: &str) {
+pub fn chat(tn: &Tenant, from: &str, room: &str, sender: &str, body: &Value) {
     let sql = "SELECT p.device, p.platform, p.token FROM push_tokens p JOIN devices d ON d.id = p.device AND d.disabled = 0
                JOIN room_members m ON m.account = d.account AND m.room = ?1 AND m.muted = 0
                WHERE d.account != ?2 AND COALESCE(json_extract(d.profile, '$.status'), '') != 'dnd'";
     let note = Note {
         title: sender.to_string(),
-        body: "새 메시지를 보냈습니다",
+        body: preview(body),
         kind: "chat",
         tenancy: tn.id.clone(),
         room: room.to_string(),
@@ -263,7 +280,7 @@ pub fn note(tn: &Tenant, sender: &str, devices: &[String]) {
                WHERE COALESCE(json_extract(d.profile, '$.status'), '') != 'dnd'";
     let n = Note {
         title: sender.to_string(),
-        body: "쪽지를 보냈습니다",
+        body: "쪽지를 보냈습니다".into(),
         kind: "note",
         tenancy: tn.id.clone(),
         room: String::new(),
@@ -319,6 +336,17 @@ fn dispatch(tn: &Tenant, sql: &str, args: &[&str], note: Note, only: &[String]) 
 mod tests {
     use super::*;
     use ring::signature::KeyPair;
+
+    #[test]
+    fn previews() {
+        let none = "새 메시지를 보냈습니다";
+        assert_eq!(preview(&json!({ "enc": "none", "text": " 안녕\n하세요 " })), "안녕\n하세요");
+        assert_eq!(preview(&json!({ "text": "", "names": ["a.png", "b.txt"] })), "a.png, b.txt");
+        assert_eq!(preview(&json!({ "enc": "none" })), none);
+        assert_eq!(preview(&json!({ "enc": "room-xchacha20poly1305-v1", "data": "…", "text": "leak" })), none);
+        let long = preview(&json!({ "text": "가".repeat(5000) }));
+        assert_eq!(long.chars().count(), PREVIEW + 1);
+    }
 
     #[test]
     fn apns_token_is_signed_with_the_key() {

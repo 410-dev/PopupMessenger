@@ -796,82 +796,114 @@ function corner() {
 }
 
 // ---------------------------------------------------------------- settings
+/** Cards like on the phone. A change applies at once; text when its field is left. */
 async function settings() {
   $app.className = '';
-  const s = await invoke('get_settings');
+  let s = await invoke('get_settings');
   const me = await invoke('me');
+  let last = Promise.resolve(true); // saves one after the other
+  /** Resolves to whether it was taken. */
+  const save = (patch) => (last = last.then(async () => {
+    try { await invoke('save_settings', { s: { ...s, ...patch } }); } catch (e) { toast(errText(e)); return false; }
+    s = await invoke('get_settings');
+    return true;
+  }));
+  const card = (title, ...kids) => h('div', { class: 'card' }, title && h('h3', {}, title), kids);
+  const hint = (text) => h('div', { class: 'mu small' }, text);
   const field = (label, input) => h('label', { class: 'f' }, label, input);
-  const pick = (options, value) => h('select', {}, options.map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
-  const box = (k) => (f[k] = h('input', { type: 'checkbox', checked: s[k] }));
-  const check = (k, label, small) => h('label', { class: 'check' }, box(k), h('span', {}, label, small && h('small', {}, small)));
-  const radio = (k, val, label, small, on) => { const i = h('input', { type: 'radio', name: k, value: val, checked: on }); return h('label', { class: 'check' }, i, h('span', {}, label, small && h('small', {}, small))); };
-  const f = {
-    name: h('input', { value: s.name, maxlength: 64 }),
-    signature: h('textarea', { rows: 3, value: s.signature, placeholder: '예: 홍길동 / 개발팀 내선 1234' }),
-    max_files: h('input', { type: 'number', min: 0, value: s.max_files }),
-    max_file_gb: h('input', { type: 'number', min: 0, step: 'any', value: s.max_file_gb }),
-    download_dir: h('input', { value: s.download_dir }),
-    extra_hosts: h('input', { value: s.extra_hosts, placeholder: '예: 10.0.1.23, 10.0.2.5:55001' }),
-    scan_span: h('input', { type: 'number', min: 1, value: s.scan_span }),
-    theme: pick(Theme.MODES, Theme.now.mode),
-    next: h('input', { type: 'checkbox', checked: Theme.now.next }),
-    start_tab: pick(TABS.map(([v, , t]) => [v, t]), s.start_tab),
-    recent_max: h('input', { type: 'number', min: 1, max: 30, value: s.recent_max }),
-    people_order: pick([['lan', 'LAN 우선'], ['relay', '릴레이 우선'], ['hide_lan', 'LAN 사용자 가리기'], ['hide_relay', '릴레이 사용자 가리기']], s.people_order),
-    people_max: h('input', { type: 'number', min: 10, max: 1000, step: 10, value: s.people_max }),
+  const line = (label, small, input) => h('label', { class: 'switch' }, h('span', {}, label, small && h('small', {}, small)), input);
+  const toggle = (k, label, small) => {
+    const i = h('input', { type: 'checkbox', role: 'switch', checked: s[k], onchange: async () => { await save({ [k]: i.checked }); i.checked = s[k]; } });
+    return line(label, small, i);
   };
-  const err = h('span', { class: 'status er' });
+  /** A text or number field: `read` turns what was typed into the value, null if it is none. */
+  const typed = (k, input, read = (v) => v) => {
+    input.value = s[k];
+    input.addEventListener('change', async () => {
+      const v = read(input.value);
+      if (v !== null) await save({ [k]: v });
+      if (document.activeElement !== input) input.value = s[k];
+    });
+    if (input.tagName === 'INPUT') input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !composing(e)) input.blur(); });
+    return input;
+  };
+  const number = (k, label, small, min, max, step = 1) => line(label, small, typed(k, h('input', { type: 'number', min, max, step }), (v) => {
+    const n = step === 1 ? parseInt(v, 10) : parseFloat(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : null;
+  }));
+  /** One of a few: `options` are [value, label, what it means]. */
+  const choose = (label, options, value, pick) => {
+    const el = h('div', { class: 'form', style: 'gap:8px' });
+    const draw = () => {
+      const v = value();
+      const note = options.find((o) => o[0] === v)?.[2];
+      put(el, h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label }, options.map(([k, t]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(k === v), class: k === v ? 'on' : '',
+        onclick: async () => { if (k === value()) return; await pick(k); draw(); el.querySelector('.on')?.focus(); } }, t))), note && hint(note));
+    };
+    draw();
+    el.redraw = draw;
+    return el;
+  };
+  const option = (label, k, options) => choose(label, options, () => s[k], (v) => save({ [k]: v }));
+
+  const face = h('div', { class: 'face' });
+  const drawFace = () => put(face, avatar(s.name, { online: 'online', dnd: 'dnd', offline: 'off' }[s.status]), h('div', { class: 'main' }, h('b', { class: 'cut' }, s.name), h('div', { class: 'mu small cut' }, me.meta.host || '이 컴퓨터')));
+  drawFace();
+  const status = choose('내 상태', [['online', '온라인', '새 쪽지와 채팅을 바로 알려 줍니다.'], ['dnd', '방해금지', '알림 없이 받고, 다른 사람에게 방해금지로 보입니다.'], ['offline', '오프라인', '다른 사람에게 오프라인으로 보입니다.']],
+    () => s.status, async (v) => { await invoke('set_status', { status: v }); s.status = v; drawFace(); });
+  on('status', async () => { s.status = (await invoke('get_settings')).status; status.redraw(); drawFace(); });
   const nameWarn = h('div', { class: 'warn', hidden: true });
-  f.name.addEventListener('input', async () => {
-    const taken = await invoke('name_taken', { name: f.name.value });
+  const name = typed('name', h('input', { maxlength: 64 }));
+  name.addEventListener('input', async () => {
+    const taken = await invoke('name_taken', { name: name.value });
     nameWarn.hidden = !taken;
-    nameWarn.textContent = taken ? `같은 네트워크에 '${f.name.value.trim()}' 사용자가 이미 있습니다.` : '';
+    nameWarn.textContent = taken ? `같은 네트워크에 '${name.value.trim()}' 사용자가 이미 있습니다.` : '';
   });
+  name.addEventListener('change', () => last.then(() => { drawFace(); nameWarn.hidden = true; }));
+  const dir = typed('download_dir', h('input', { spellcheck: false }));
   const relayBox = h('div', { class: 'form' });
   drawRelay(relayBox);
   on('relay', () => drawRelay(relayBox));
+
   const PAGES = [
-    ['users', '내 정보', () => [field('이름', f.name), nameWarn, field('서명 (새 쪽지와 답장 끝에 붙습니다)', f.signature),
-      h('fieldset', {}, h('legend', {}, '사용자를 두 번 누르면'), radio('dblclick', 'note', '쪽지 보내기', '', s.dblclick !== 'chat'), radio('dblclick', 'chat', '채팅 열기', '채팅할 수 없는 사람에게는 쪽지를 씁니다', s.dblclick === 'chat'))]],
+    ['users', '내 정보', () => [
+      card(null, face, field('이름', name), nameWarn, field('서명 (새 쪽지와 답장 끝에 붙습니다)', typed('signature', h('textarea', { rows: 3, placeholder: '예: 홍길동 / 개발팀 내선 1234' })))),
+      card('내 상태', status, toggle('auto_online', '다시 시작하면 온라인으로 표시')),
+      card('사용자를 두 번 누르면', option('사용자를 두 번 누르면', 'dblclick', [['note', '쪽지 쓰기'], ['chat', '채팅 열기', '채팅할 수 없는 사람에게는 쪽지를 씁니다.']]))]],
     ['layout', '모양', () => [
-      field('테마', f.theme), h('label', { class: 'check' }, f.next, h('span', {}, '차세대 테마', h('small', {}, '더 선명한 색과 떠 있는 유리 느낌의 화면입니다. 위의 테마와 함께 적용됩니다'))),
-      field('앱을 열면 보이는 화면', f.start_tab),
-      h('fieldset', {}, h('legend', {}, '사용자 화면에 보이기'), check('show_mine', '내 기기'), check('show_recent', '최근 연락'), h('div', { class: 'inline', style: 'padding-left:24px' }, field('최근 연락 최대 인원', f.recent_max), h('span'))),
-      h('div', { class: 'inline' }, field('사용자 목록', f.people_order), field('한 번에 표시할 사용자 수', f.people_max)),
-      h('div', { class: 'mu', style: 'margin-top:-8px' }, '넘는 사람은 "더 보기"나 검색으로 찾습니다. 수를 너무 크게 하면 사용자가 많은 서버에서 느려질 수 있습니다.')]],
-    ['bell', '알림과 실행', () => [check('notify', '새 쪽지와 채팅 알리기', '끄면 트레이 아이콘에 빨간 점만 표시합니다'),
-      h('fieldset', {}, h('legend', {}, '쪽지가 오면'), radio('note_notify', 'no', '쪽지 창을 바로 띄우기', '화면 가운데, 다른 창 위에 열립니다', !s.note_notify), radio('note_notify', 'yes', '알림으로 알리기', '알림을 누르면 쪽지가 열립니다', s.note_notify)),
-      me.os !== 'linux' && h('div', {}, h('button', { type: 'button', onclick: () => invoke('open_notification_settings').catch((x) => toast(errText(x))) }, `${me.os === 'macos' ? 'macOS' : 'Windows'} 알림 설정 열기`)),
-      check('autostart', '로그인할 때 자동 실행', '창을 열지 않고 트레이에서 기다립니다'), check('auto_online', '다시 시작하면 온라인으로 표시'),
-      h('fieldset', {}, h('legend', {}, '메모리'), radio('mode', 'eff', '효율 모드', '창을 닫으면 메모리를 바로 돌려줍니다', !s.perf_mode), radio('mode', 'perf', '성능 모드', '창 하나를 미리 준비해 바로 엽니다. 메모리를 더 씁니다', s.perf_mode))]],
-    ['folder', '파일', () => [field('받은 파일 저장 위치', h('div', { class: 'inline' }, f.download_dir, h('button', { type: 'button', onclick: async () => { const d = await invoke('pick_dir'); if (d) f.download_dir.value = d; } }, '바꾸기'))),
-      check('split_folders', '쪽지마다 폴더를 따로 만들기', '보낸 사람과 날짜로 이름을 붙입니다'),
-      h('div', { class: 'inline' }, field('쪽지당 최대 파일 수', f.max_files), field('파일당 최대 크기 (GB)', f.max_file_gb)), h('div', { class: 'mu' }, `디스크 여유 ${size(me.meta.free_space)} · 지금 받을 수 있는 크기 ${size(me.meta.max_file_size)}`),
-      me.os !== 'linux' && check('context_menu', me.os === 'macos' ? 'Finder 빠른 동작에 추가' : '탐색기 우클릭 메뉴에 추가', '파일이나 폴더에서 "Send using PopupMessenger"')]],
-    ['device', '네트워크', () => [check('show_host', '컴퓨터 이름 보기', '끄면 이름이 같은 사람을 이름-xxxx로 구분합니다'), field('추가 탐색 주소 (자동으로 보이지 않는 컴퓨터)', f.extra_hosts), field('탐색 포트 수 (55000부터)', f.scan_span), h('div', { class: 'mu' }, `이 컴퓨터의 포트: ${me.port}`)]],
+      card('화면 테마', choose('화면 테마', [['system', '시스템', '컴퓨터의 밝은 화면, 어두운 화면 설정을 따릅니다. 어두울 때는 OLED 블랙입니다.'], ['light', '밝게', '항상 밝게 봅니다.'], ['dark', '어둡게', '항상 어둡게 봅니다.'], ['oled', 'OLED 블랙', '배경을 완전한 검은색으로 합니다.']],
+        () => Theme.now.mode, (v) => Theme.set(v))),
+      card('첫 화면', option('첫 화면', 'start_tab', TABS.map(([v, , t]) => [v, t, '앱을 열면 이 화면부터 보입니다.']))),
+      card('사용자 화면', toggle('show_mine', '내 기기 보이기'), toggle('show_recent', '최근 연락 보이기'), number('recent_max', '최근 연락 최대 인원', '', 1, 30),
+        number('people_max', '한 번에 표시할 사용자 수', '넘는 사람은 "더 보기"나 검색으로 찾습니다. 너무 크면 느려질 수 있습니다', 10, 1000)),
+      card('사용자 목록 순서', option('사용자 목록 순서', 'people_order', [['lan', 'LAN 먼저', '같은 네트워크에 있는 사람이 위에 보입니다.'], ['relay', '릴레이 먼저', '릴레이로 접속한 사람이 위에 보입니다.'], ['hide_lan', 'LAN 숨김', '릴레이 계정이 없는 사람은 가립니다.'], ['hide_relay', '릴레이 숨김', '같은 네트워크에 없는 사람은 가립니다.']]))]],
+    ['bell', '알림과 실행', () => [
+      card('알림', toggle('notify', '새 쪽지와 채팅 알리기', '끄면 트레이 아이콘에 빨간 점만 표시합니다'),
+        me.os !== 'linux' && h('button', { type: 'button', class: 'self0', onclick: () => invoke('open_notification_settings').catch((x) => toast(errText(x))) }, `${me.os === 'macos' ? 'macOS' : 'Windows'} 알림 설정 열기`)),
+      card('쪽지가 오면', option('쪽지가 오면', 'note_notify', [[false, '창 바로 띄우기', '화면 가운데, 다른 창 위에 열립니다.'], [true, '알림으로 알리기', '알림을 누르면 쪽지가 열립니다.']])),
+      card('실행', toggle('autostart', '로그인할 때 자동 실행', '창을 열지 않고 트레이에서 기다립니다')),
+      card('메모리', option('메모리', 'perf_mode', [[false, '효율 모드', '창을 닫으면 메모리를 바로 돌려줍니다.'], [true, '성능 모드', '창 하나를 미리 준비해 바로 엽니다. 메모리를 더 씁니다.']]))]],
+    ['folder', '파일', () => [
+      card('받은 파일', field('저장 위치', h('div', { class: 'inline' }, dir, h('button', { type: 'button', onclick: async () => { const d = await invoke('pick_dir'); if (d) { await save({ download_dir: d }); dir.value = s.download_dir; } } }, '바꾸기'))),
+        toggle('split_folders', '쪽지마다 폴더를 따로 만들기', '보낸 사람과 날짜로 이름을 붙입니다')),
+      card('받기 한도', number('max_files', '쪽지당 최대 파일 수', '', 0, 10000), number('max_file_gb', '파일당 최대 크기 (GB)', '', 0, 1e6, 'any'), hint(`디스크 여유 ${size(me.meta.free_space)} · 지금 받을 수 있는 크기 ${size(me.meta.max_file_size)}`)),
+      me.os !== 'linux' && card(null, toggle('context_menu', me.os === 'macos' ? 'Finder 빠른 동작에 추가' : '탐색기 우클릭 메뉴에 추가', '파일이나 폴더에서 "Send using PopupMessenger"'))]],
+    ['device', '네트워크', () => [
+      card(null, toggle('show_host', '컴퓨터 이름 보기', '끄면 이름이 같은 사람을 이름-xxxx로 구분합니다')),
+      card('탐색', field('추가 탐색 주소 (자동으로 보이지 않는 컴퓨터)', typed('extra_hosts', h('input', { placeholder: '예: 10.0.1.23, 10.0.2.5:55001', spellcheck: false }))), number('scan_span', '탐색 포트 수', '55000부터', 1, 1000), hint(`이 컴퓨터의 포트: ${me.port}`))]],
     ['server', '릴레이 서버', () => relayBox],
   ].map(([icon, name, make]) => ({ icon, name, el: h('div', { class: 'page' }, h('h2', {}, name), make()) }));
-  // Not on this system, or not shown: saved as it was.
-  if (!f.context_menu) box('context_menu');
-  async function save(e) {
-    e.preventDefault();
-    const r = (k) => form.querySelector(`input[name=${k}]:checked`).value;
-    const n = { ...s, dblclick: r('dblclick'), perf_mode: r('mode') === 'perf', note_notify: r('note_notify') === 'yes', max_files: Math.max(0, parseInt(f.max_files.value, 10) || 0), max_file_gb: Math.max(0, parseFloat(f.max_file_gb.value) || 0), scan_span: Math.max(1, parseInt(f.scan_span.value, 10) || 10) };
-    for (const k of ['show_host', 'notify', 'autostart', 'context_menu', 'auto_online', 'split_folders', 'show_mine', 'show_recent']) n[k] = f[k].checked;
-    const int = (k, min, max) => Math.min(max, Math.max(min, parseInt(f[k].value, 10) || s[k]));
-    Object.assign(n, { recent_max: int('recent_max', 1, 30), people_max: int('people_max', 10, 1000) });
-    for (const k of ['name', 'signature', 'download_dir', 'extra_hosts', 'start_tab', 'people_order']) n[k] = f[k].value;
-    try { await invoke('save_settings', { s: n }); Theme.set({ mode: f.theme.value, next: f.next.checked }); close(); } catch (x) { err.textContent = errText(x); }
-  }
   const nav = h('nav');
-  const bar = h('div', { class: 'bar' }, err, h('button', { type: 'button', onclick: close }, '취소'), h('button', { class: 'primary' }, '저장'));
-  const form = h('form', { onsubmit: save }, PAGES.map((p) => p.el), bar);
   const show = (i) => {
     PAGES.forEach((p, j) => { p.el.hidden = i !== j; });
-    bar.hidden = i === PAGES.length - 1; // relay changes apply at once
-    put(nav, PAGES.map((p, j) => h('button', { type: 'button', class: i === j ? 'on' : '', title: p.name, onclick: () => show(j) }, ic(p.icon, 16), p.name)), h('div', { class: 'version' }, `버전 ${me.version}`));
+    put(nav, PAGES.map((p, j) => h('button', { type: 'button', class: i === j ? 'on' : '', title: p.name, 'aria-current': i === j ? 'page' : null, onclick: () => show(j) }, ic(p.icon, 16), p.name)), h('div', { class: 'version' }, `버전 ${me.version}`));
   };
-  render(h('div', { class: 'settings' }, nav, form));
+  // A field still being typed in counts too.
+  win.onCloseRequested?.(async () => {
+    document.activeElement?.blur?.();
+    await Promise.race([last, new Promise((r) => setTimeout(r, 1500))]);
+  });
+  render(h('div', { class: 'settings' }, nav, h('div', { class: 'pages' }, PAGES.map((p) => p.el))));
   show(0);
 }
 
@@ -1078,7 +1110,14 @@ const ChatHost = {
   viewing: (conn, room) => invoke('chat_viewing', { conn, room }),
 };
 // The title bar goes with the page.
-Theme.watch(({ mode, dark }) => win.setTheme?.(mode === 'system' ? null : dark ? 'dark' : 'light').catch(() => {}));
+// New windows follow the system by themselves; telling them to would make them light on Linux.
+let framed = null;
+Theme.watch(({ mode, dark }) => {
+  const want = mode === 'system' ? null : dark ? 'dark' : 'light';
+  if (want === framed) return;
+  framed = want;
+  win.setTheme?.(want).catch(() => {});
+});
 const views = { main, room: roomView, popup, sent, compose, pick, recv, settings, relaysetup, toast: corner };
 
 // Renders first and only then shows the window, so a pre-warmed (spare) window

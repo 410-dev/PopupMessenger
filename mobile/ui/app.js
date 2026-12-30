@@ -930,9 +930,10 @@ function openSettings() {
         h('div', { class: 'mu small' }, { online: '새 쪽지와 채팅을 바로 알려 줍니다.', dnd: '알림 없이 받고, 다른 사람에게 방해금지로 보입니다.', offline: '접속 중으로 보이지 않습니다. 쪽지와 채팅은 받습니다.' }[s.status]),
         h('label', { class: 'switch' }, h('span', {}, '앱을 쓰는 중에 새 소식 띄우기'), h('input', { type: 'checkbox', checked: s.popup, onchange: (e) => save({ popup: e.target.checked }) }))),
       h('div', { class: 'card' }, h('h2', {}, '사용자를 누르면'), seg([['note', '쪽지 쓰기'], ['chat', '채팅 열기']], s.tap || 'note', (v) => save({ tap: v }))),
-      h('div', { class: 'card' }, h('h2', {}, '화면 테마'), seg(Theme.MODES, Theme.now.mode, (mode) => { Theme.set({ mode }); draw(); }),
-        h('div', { class: 'mu small' }, { system: '휴대폰의 밝은 화면, 어두운 화면 설정을 따릅니다.', light: '항상 밝게 봅니다.', dark: '항상 어둡게 봅니다.', oled: '배경을 완전한 검은색으로 합니다. OLED 화면은 검은 부분의 전기를 쓰지 않습니다.' }[Theme.now.mode]),
-        h('label', { class: 'switch' }, h('span', {}, '차세대 테마', h('div', { class: 'mu small' }, '더 선명한 색과 떠 있는 유리 느낌의 화면입니다.')), h('input', { type: 'checkbox', checked: Theme.now.next, onchange: (e) => { Theme.set({ next: e.target.checked }); draw(); } }))),
+      h('div', { class: 'card' }, h('h2', {}, '화면 테마'), seg(Theme.MODES, Theme.now.mode, (mode) => { Theme.set(mode); draw(); }),
+        h('div', { class: 'mu small' }, { system: '휴대폰의 밝은 화면, 어두운 화면 설정을 따릅니다. 어두울 때는 OLED 블랙입니다.', light: '항상 밝게 봅니다.', dark: '항상 어둡게 봅니다.', oled: '배경을 완전한 검은색으로 합니다. OLED 화면은 검은 부분의 전기를 쓰지 않습니다.' }[Theme.now.mode])),
+      h('div', { class: 'card' }, h('h2', {}, '첫 화면'), seg(TABS.map(([id, , label]) => [id, label]), s.start_tab || 'people', (v) => save({ start_tab: v })),
+        h('div', { class: 'mu small' }, '앱을 새로 열면 이 화면부터 보입니다.')),
       conns().map(connCard),
       btn('서버 추가', async () => { await closeAllLayers(); S.adding = true; route(); }),
       h('div', { class: 'version' }, `PopupMessenger ${S.version} · ${S.platform}`)));
@@ -987,6 +988,8 @@ const ChatHost = {
 
 async function boot() {
   const b = await invoke('boot');
+  // Only when the app starts: joining another server comes here too.
+  if (!S.version && TABS.some((t) => t[0] === b.settings.start_tab)) S.tab = b.settings.start_tab;
   Object.assign(S, { settings: b.settings, relay: b.relay, version: b.version, platform: b.platform });
   await Promise.all([loadMessages(), loadContacts(), Chat.load()]);
   route();

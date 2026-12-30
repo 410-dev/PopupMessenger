@@ -62,14 +62,14 @@
   const settings = { id: 'self', name: '송호영', name_custom: true, show_host: true, notify: true, note_notify: false, autostart: true, max_files: 10, max_file_gb: 10, download_dir: '/home/user/Downloads/PopupMessenger', extra_hosts: '', scan_span: 10, context_menu: true, signature: '송호영 드림', perf_mode: false, status: 'online', auto_online: true, split_folders: true, dblclick: 'note', start_tab: 'people', show_mine: true, show_recent: true, recent_max: 5, people_order: 'lan', people_max: 100, main_size: null, ...(opt.settings || {}) };
   const none = opt.empty || opt.norelay;
   const conn = { id: C, state: 'online', message: '', url: 'https://relay.example.com', tls: true, fingerprint: 'ab12'.repeat(16), server_name: '사내 릴레이', server_version: '1.261223.02', domain: 'relay.example.com', tenancy: 'ssk', tenancy_name: '에스에스케이', username: 'hysong', account: '9f00aa11bb22cc33', address: 'hysong:0123456789abcdef@ssk:relay.example.com', policy, contacts: 6, departments: 1, my_key: 'aabbccdd00112233', key_changed: opt.keys ? [{ device: 'k2', name: '김철수', fingerprint: 'deadbeef00112233' }] : [], hold: 'allow' };
-  if (opt.theme) { localStorage.setItem('pm.theme', opt.theme.mode || 'system'); localStorage.setItem('pm.next', opt.theme.next ? '1' : ''); } else localStorage.clear();
+  if (opt.theme) { localStorage.setItem('pm.theme', opt.theme); } else localStorage.clear();
   const calls = (window.__calls = []);
   const on = {};
   window.__emit = (e, payload) => (on[e] || []).forEach((f) => f({ payload }));
   const api = {
     peers: () => peers, people: () => people, groups: () => groups, departments: () => (none ? [] : [{ conn: C, label: conn.server_name, id: 'dev', name: '개발본부', people: 4, members: ['k1', 'k2', 'l1'], address: '*@dev:ssk:relay.example.com' }]),
     inbox: () => inbox, sent_list: () => sent, get_message: ({ id }) => inbox.find((m) => m.id === id), get_sent: ({ id }) => sent.find((m) => m.id === id),
-    get_settings: () => settings, me: () => ({ meta: { id: 'self', free_space: 3.1e11, max_file_size: 1.07e10 }, port: 55000, os: opt.os || 'macos', version: '0.3.0' }),
+    get_settings: () => settings, save_settings: ({ s }) => { Object.assign(settings, s); }, set_status: ({ status }) => { settings.status = status; }, me: () => ({ meta: { id: 'self', free_space: 3.1e11, max_file_size: 1.07e10 }, port: 55000, os: opt.os || 'macos', version: '0.3.0' }),
     chat_rooms: () => rooms, chat_status: () => (none ? [] : [{ id: C, label: '에스에스케이 · 사내 릴레이', online: !opt.down, chat: true, me: 'me', e2ee: !!opt.e2ee }]),
     chat_open: ({ room }) => ({ msgs: store[room], more: false, loaded: true }), chat_messages: ({ room }) => ({ msgs: store[room], more: false, loaded: true }),
     lan_chat_rooms: () => (opt.empty ? [] : [{ ...room('near', 'direct', '', [mem('me', 99), { account: 'w1', name: '회의실-3층-프로젝터-연결용-컴퓨터', username: '', read: 99 }]), conn: 'lan', hidden: false }]),

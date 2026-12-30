@@ -515,6 +515,7 @@ struct SettingsIn {
     max_file_mb: u64,
     signature: String,
     tap: String,
+    start_tab: String,
 }
 
 #[tauri::command]
@@ -534,6 +535,7 @@ fn set_settings(app: AppHandle, st: State<App>, s: SettingsIn) -> R<Value> {
         cur.max_files = s.max_files.min(1000);
         cur.max_file_mb = s.max_file_mb.clamp(1, 100 * 1024);
         cur.tap = if s.tap == "chat" { "chat".into() } else { "note".into() };
+        cur.start_tab = if ["people", "chat", "notes", "groups"].contains(&s.start_tab.as_str()) { s.start_tab } else { "people".into() };
         cur.signature = s.signature.chars().take(500).collect();
     }
     st.store.save_settings();

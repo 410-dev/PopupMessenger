@@ -101,7 +101,7 @@ async fn closed_phones_are_told_through_fcm() {
         assert_eq!(l.len(), 1);
         let m = &l[0]["message"];
         assert_eq!((m["token"].clone(), m["notification"]["title"].clone(), m["data"]["room"].clone()), (json!("tok"), json!("desk"), room.clone()));
-        assert!(!l[0].to_string().contains("secret words"));
+        assert_eq!(m["notification"]["body"], "secret words");
     }
     // Muted rooms stay quiet; a token Google no longer knows is forgotten.
     let (mut p, _, _) = logon(&r, "phone").await;
