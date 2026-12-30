@@ -157,6 +157,8 @@
 .blank svg { opacity: .55; }
 .blank b { color: var(--fg); font-size: 1.05em; }
 .blank p { margin: 0; max-width: 36em; }
+/* In the dark the chosen one is the lighter one. */
+[data-scheme=dark] .seg button.on { background: color-mix(in srgb, var(--fg) 17%, var(--hover)); }
 /* Buttons give way under the finger. */
 button { transition: scale .3s var(--spring), background-color .15s; }
 button:active:not(:disabled) { scale: .94; }

@@ -19,6 +19,22 @@ window.__pmInsets = (top, bottom, left, right, ime) => {
   document.documentElement.toggleAttribute('data-kb', ime > 0);
   document.activeElement?.scrollIntoView?.({ block: 'nearest' });
 };
+// iOS lays the keyboard over the page and pushes the page up, header and all: make the
+// page as high as what is left instead.
+if (CSS.supports('-webkit-touch-callout', 'none') && window.visualViewport) {
+  const v = window.visualViewport;
+  const fit = () => {
+    const kb = Math.round(document.documentElement.clientHeight - v.height);
+    const open = kb > 80 && v.scale < 1.01;
+    const r = document.documentElement;
+    r.style.setProperty('--kb', `${open ? kb : 0}px`);
+    if (open) r.style.setProperty('--bottom', '0px'); else r.style.removeProperty('--bottom');
+    r.toggleAttribute('data-kb', open);
+    if (window.scrollY || v.offsetTop) window.scrollTo(0, 0);
+  };
+  v.addEventListener('resize', fit);
+  v.addEventListener('scroll', fit);
+}
 /** Something was shared to the app, or a notification tapped. */
 window.__pmLaunch = () => takeLaunch();
 
