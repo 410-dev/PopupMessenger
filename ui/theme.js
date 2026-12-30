@@ -1,5 +1,5 @@
 'use strict';
-// Light, dark or OLED black, and the experimental "next" look on top of any of them.
+// Light, dark or OLED black, and the "next" look on top of any of them.
 // Shared by the desktop and mobile pages; runs in <head>, so nothing flashes. Kept in
 // this device's web storage: every window of the app sees a change at once.
 const Theme = (() => {
@@ -30,6 +30,6 @@ const Theme = (() => {
     MODES, now,
     set(patch) { Object.assign(now, patch); write('pm.theme', now.mode); write('pm.next', now.next ? '1' : ''); show(); },
     /** Calls `f` now and after every change. */
-    watch(f) { watchers.push(f); f(now); },
+    watch(f) { watchers.push(f); f(now); return () => watchers.splice(watchers.indexOf(f), 1); },
   };
 })();

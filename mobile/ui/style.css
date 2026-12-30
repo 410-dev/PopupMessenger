@@ -187,34 +187,8 @@ button.chip { gap: 5px; padding: 0 14px 0 10px; border: 1px dashed var(--bd); ba
 
 /* ---------- chat ---------- */
 .layer > .room { padding: 0 var(--right) 0 var(--left); }
-/* The other person in the middle, large, over the messages; buttons float. The messages
-   pass below through a soft blur that fades out. */
-.room.tall { --head: calc(var(--top) + 100px); }
-.tall .room-head { position: absolute; inset: 0 0 auto; z-index: 4; height: var(--head); padding: calc(var(--top) + 8px) 10px 0; border: 0; display: flex; align-items: flex-start; justify-content: space-between; pointer-events: none; transition: height .25s var(--out); }
-.tall .room-head::before { content: ""; position: absolute; inset: 0 0 -40px; z-index: -1; background: linear-gradient(color-mix(in srgb, var(--bg) 90%, transparent) calc(100% - 46px), transparent);
-  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); -webkit-mask-image: linear-gradient(#000 calc(100% - 42px), transparent); mask-image: linear-gradient(#000 calc(100% - 42px), transparent); }
-.tall .room-head button { pointer-events: auto; }
-.tall .room-head > .icon { background: color-mix(in srgb, var(--raise) 82%, transparent); border: 1px solid var(--bd); color: var(--fg); box-shadow: 0 2px 10px rgb(0 0 0 / 12%); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
-.whom { flex: 0 1 auto; min-width: 0; margin: 0 8px; padding: 0 6px; border: 0; background: none; display: flex; flex-direction: column; align-items: center; gap: 5px; }
-.whom .avatar { width: 62px; height: 62px; font-size: 25px; transition: width .3s var(--spring), height .3s var(--spring); }
-.whom .avatar > svg { width: 28px; height: 28px; }
-.whom .avatar .dot { right: 1px; bottom: 1px; width: 16px; height: 16px; }
-.whom .nm { display: flex; align-items: center; justify-content: center; gap: 5px; max-width: 100%; font-size: 15px; line-height: 1.25; }
-.whom .nm svg { flex: none; color: var(--mu); }
-.whom .wait { font-size: 12px; line-height: 1; }
-.room.tall:has(.whom .wait) { --head: calc(var(--top) + 118px); }
-/* Less of it while the keyboard is open or the screen is low. */
-[data-kb] .room.tall { --head: calc(var(--top) + 74px); }
-[data-kb] .whom .avatar { width: 38px; height: 38px; font-size: 16px; }
-[data-kb] .whom .avatar .dot { right: -2px; bottom: -2px; width: 13px; height: 13px; }
-[data-kb] .whom .wait { display: none; }
-@media (max-height: 480px) {
-  .room.tall { --head: calc(var(--top) + 60px); }
-  .whom { flex-direction: row; gap: 10px; }
-  .whom .avatar { width: 42px; height: 42px; font-size: 17px; }
-}
 .log { -webkit-overflow-scrolling: touch; padding: 12px 12px 8px; }
-.tall .log { padding-top: calc(var(--head) + 34px); scroll-padding-top: var(--head); }
+.tall .log { padding-top: calc(var(--head) + 34px); }
 .line { touch-action: pan-y; }
 .line .stack { max-width: 78%; }
 .bubble { font-size: 15.5px; user-select: none; -webkit-user-select: none; }
@@ -248,7 +222,7 @@ label.check small { display: block; color: var(--mu); }
 .row { transition: scale .3s var(--spring); }
 .row[role=button]:active { scale: .985; }
 
-/* ---------- the experimental look: content first, controls float on glass ---------- */
+/* ---------- the next look: content first, controls float on glass ---------- */
 [data-next] body { font-family: -apple-system, system-ui, "Apple SD Gothic Neo", "Noto Sans KR", Roboto, sans-serif; letter-spacing: -.01em; }
 [data-next] #app > .top { min-height: 64px; }
 [data-next] .top h1 { font-size: 31px; font-weight: 800; letter-spacing: -.025em; }
@@ -265,7 +239,7 @@ label.check small { display: block; color: var(--mu); }
 [data-next] :is(.seg, .seg button) { border-radius: 20px; }
 [data-next] .sheet { border-radius: 34px 34px 0 0; }
 [data-next] .switch input:checked { background: #28a745; }
-[data-next] nav.tabs, [data-next] .tall .room-head > .icon, [data-next] #banner > div, [data-next] .jump { background: var(--glass); border: 1px solid var(--rim); box-shadow: var(--shadow);
+[data-next] nav.tabs, [data-next] #banner > div, [data-next] .jump { background: var(--glass); border: 1px solid var(--rim); box-shadow: var(--shadow);
   -webkit-backdrop-filter: blur(24px) saturate(1.8); backdrop-filter: blur(24px) saturate(1.8); }
 [data-next] nav.tabs { position: absolute; z-index: 4; left: calc(var(--left) + 18px); right: calc(var(--right) + 18px); bottom: calc(var(--bottom) + 10px); max-width: 440px; margin: 0 auto; padding: 4px; border-radius: 34px; }
 [data-next] nav.tabs button { padding: 7px 0 6px; border-radius: 30px; }

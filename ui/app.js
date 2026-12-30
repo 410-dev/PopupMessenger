@@ -834,7 +834,7 @@ async function settings() {
     ['users', '내 정보', () => [field('이름', f.name), nameWarn, field('서명 (새 쪽지와 답장 끝에 붙습니다)', f.signature),
       h('fieldset', {}, h('legend', {}, '사용자를 두 번 누르면'), radio('dblclick', 'note', '쪽지 보내기', '', s.dblclick !== 'chat'), radio('dblclick', 'chat', '채팅 열기', '채팅할 수 없는 사람에게는 쪽지를 씁니다', s.dblclick === 'chat'))]],
     ['layout', '모양', () => [
-      field('테마', f.theme), h('label', { class: 'check' }, f.next, h('span', {}, '차세대 테마 (실험적)', h('small', {}, '더 선명한 색과 떠 있는 유리 느낌의 화면입니다. 위의 테마와 함께 적용됩니다'))),
+      field('테마', f.theme), h('label', { class: 'check' }, f.next, h('span', {}, '차세대 테마', h('small', {}, '더 선명한 색과 떠 있는 유리 느낌의 화면입니다. 위의 테마와 함께 적용됩니다'))),
       field('앱을 열면 보이는 화면', f.start_tab),
       h('fieldset', {}, h('legend', {}, '사용자 화면에 보이기'), check('show_mine', '내 기기'), check('show_recent', '최근 연락'), h('div', { class: 'inline', style: 'padding-left:24px' }, field('최근 연락 최대 인원', f.recent_max), h('span'))),
       h('div', { class: 'inline' }, field('사용자 목록', f.people_order), field('한 번에 표시할 사용자 수', f.people_max)),

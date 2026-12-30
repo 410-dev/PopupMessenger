@@ -7,7 +7,7 @@
   --er: #cf2f27; --ok: #147a40; --wa: #946200; --wa-bg: #fff6e0;
   --bub: #eef0f3; --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 8px 28px rgb(16 24 40 / 14%);
 }
-/* ui/theme.js sets these on <html>: the scheme, OLED black, the experimental look. */
+/* ui/theme.js sets these on <html>: the scheme, OLED black, the next look. */
 :root[data-scheme=light] { color-scheme: light; }
 :root[data-scheme=dark] {
   color-scheme: dark;
@@ -31,7 +31,7 @@
   --glass: rgb(44 44 50 / 62%); --rim: rgb(255 255 255 / 14%);
 }
 :root[data-next][data-oled] { --bg: #000000; --panel: #101012; --raise: #1a1a1c; --bd: #2c2c2e; --hover: #212124; --bub: #212124; --glass: rgb(28 28 32 / 62%); }
-:root { --spring: cubic-bezier(.3, 1.55, .5, 1); --out: cubic-bezier(.22, .9, .3, 1); }
+:root { --top: 0px; --spring: cubic-bezier(.3, 1.55, .5, 1); --out: cubic-bezier(.22, .9, .3, 1); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 .mu { color: var(--mu); }
@@ -159,10 +159,40 @@
 .blank p { margin: 0; max-width: 36em; }
 /* In the dark the chosen one is the lighter one. */
 [data-scheme=dark] .seg button.on { background: color-mix(in srgb, var(--fg) 17%, var(--hover)); }
+/* The other person in the middle (phones; computers with the next look), large, over the messages; buttons float. The messages
+   pass below through a soft blur that fades out. */
+.room.tall { --head: calc(var(--top) + 100px); }
+.tall .room-head { position: absolute; inset: 0 0 auto; z-index: 4; height: var(--head); padding: calc(var(--top) + 8px) 10px 0; border: 0; display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr); align-items: start; pointer-events: none; transition: height .25s var(--out); }
+.tall .room-head::before { content: ""; position: absolute; inset: 0 0 -40px; z-index: -1; background: linear-gradient(color-mix(in srgb, var(--bg) 90%, transparent) calc(100% - 46px), transparent);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); -webkit-mask-image: linear-gradient(#000 calc(100% - 42px), transparent); mask-image: linear-gradient(#000 calc(100% - 42px), transparent); }
+.tall .room-head button { pointer-events: auto; }
+.room-head .ends { display: flex; gap: 8px; }
+.room-head .ends:last-child { justify-content: flex-end; }
+.tall .room-head .icon { border-radius: 50%; background: color-mix(in srgb, var(--raise) 82%, transparent); border: 1px solid var(--bd); color: var(--fg); box-shadow: 0 2px 10px rgb(0 0 0 / 12%); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.whom { min-width: 0; height: auto; margin: 0 8px; padding: 0 6px; border: 0; background: none; display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.whom .avatar { width: 62px; height: 62px; font-size: 25px; transition: width .3s var(--spring), height .3s var(--spring); }
+.whom .avatar > svg { width: 28px; height: 28px; }
+.whom .avatar .dot { right: 1px; bottom: 1px; width: 16px; height: 16px; }
+.whom .nm { min-width: 0; display: flex; align-items: center; justify-content: center; gap: 5px; max-width: 100%; font-size: 15px; line-height: 1.25; }
+.whom .nm svg { flex: none; color: var(--mu); }
+.whom .wait { font-size: 12px; line-height: 1; }
+.room.tall:has(.whom .wait) { --head: calc(var(--top) + 118px); }
+/* Less of it while the keyboard is open or the screen is low. */
+[data-kb] .room.tall { --head: calc(var(--top) + 74px); }
+[data-kb] .whom .avatar { width: 38px; height: 38px; font-size: 16px; }
+[data-kb] .whom .avatar .dot { right: -2px; bottom: -2px; width: 13px; height: 13px; }
+[data-kb] .whom .wait { display: none; }
+@media (max-height: 480px) {
+  .room.tall { --head: calc(var(--top) + 60px); }
+  .whom { flex-direction: row; gap: 10px; }
+  .whom .avatar { width: 42px; height: 42px; font-size: 17px; }
+}
+.tall .log { padding-top: calc(var(--head) + 34px); scroll-padding-top: var(--head); }
+[data-next] .tall .room-head .icon { background: var(--glass); border: 1px solid var(--rim); box-shadow: var(--shadow); -webkit-backdrop-filter: blur(24px) saturate(1.8); backdrop-filter: blur(24px) saturate(1.8); }
 /* Buttons give way under the finger. */
 button { transition: scale .3s var(--spring), background-color .15s; }
 button:active:not(:disabled) { scale: .94; }
-/* ---------- the experimental look ---------- */
+/* ---------- the next look ---------- */
 [data-next] .avatar:not(.plain) { background: hsl(var(--hue, 215) 80% 42%); background: linear-gradient(160deg, oklch(68% .19 var(--hue, 215)), oklch(52% .21 calc(var(--hue, 215) + 24))); }
 [data-next] .bubble { border-radius: 20px; padding: 8px 14px; }
 [data-next] .dots { padding: 14px 16px; }

@@ -932,7 +932,7 @@ function openSettings() {
       h('div', { class: 'card' }, h('h2', {}, '사용자를 누르면'), seg([['note', '쪽지 쓰기'], ['chat', '채팅 열기']], s.tap || 'note', (v) => save({ tap: v }))),
       h('div', { class: 'card' }, h('h2', {}, '화면 테마'), seg(Theme.MODES, Theme.now.mode, (mode) => { Theme.set({ mode }); draw(); }),
         h('div', { class: 'mu small' }, { system: '휴대폰의 밝은 화면, 어두운 화면 설정을 따릅니다.', light: '항상 밝게 봅니다.', dark: '항상 어둡게 봅니다.', oled: '배경을 완전한 검은색으로 합니다. OLED 화면은 검은 부분의 전기를 쓰지 않습니다.' }[Theme.now.mode]),
-        h('label', { class: 'switch' }, h('span', {}, '차세대 테마 ', h('span', { class: 'tag' }, '실험적'), h('div', { class: 'mu small' }, '더 선명한 색과 떠 있는 유리 느낌의 화면입니다.')), h('input', { type: 'checkbox', checked: Theme.now.next, onchange: (e) => { Theme.set({ next: e.target.checked }); draw(); } }))),
+        h('label', { class: 'switch' }, h('span', {}, '차세대 테마', h('div', { class: 'mu small' }, '더 선명한 색과 떠 있는 유리 느낌의 화면입니다.')), h('input', { type: 'checkbox', checked: Theme.now.next, onchange: (e) => { Theme.set({ next: e.target.checked }); draw(); } }))),
       conns().map(connCard),
       btn('서버 추가', async () => { await closeAllLayers(); S.adding = true; route(); }),
       h('div', { class: 'version' }, `PopupMessenger ${S.version} · ${S.platform}`)));

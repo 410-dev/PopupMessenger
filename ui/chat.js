@@ -123,7 +123,9 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   const add = h('button', { type: 'button', class: 'round', title: '파일 첨부', 'aria-label': '파일 첨부', onclick: async () => addFiles(await ChatHost.pickFiles()) }, ic('clip', 19));
   const box = h('div', { class: 'box' }, refEl, filesEl, h('div', { class: 'bar1' }, add, ta, go));
   const write = h('div', { class: 'write' }, jump, box);
-  const el = h('div', { class: `room${ChatHost.touch ? ' tall' : ''}` }, ChatHost.touch ? [log, head] : [head, log], write);
+  /** Who it is, large and in the middle: phones, and computers with the next look. */
+  const tall = () => ChatHost.touch || Theme.now.next;
+  const el = h('div', { class: 'room' }, ChatHost.touch ? [log, head] : [head, log], write);
 
   const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   let laid = ''; // sizes when last at the end
@@ -165,11 +167,12 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     const st = roomState(room);
     const sub = conn === LAN ? `${STATE[st] || ''} · 이 컴퓨터에만 저장` : room.kind === 'group' ? `${n}명` : st ? STATE[st] : others(room).length ? '' : '내 기기 사이에서 메모와 파일을 주고받습니다';
     const c = Chat.conn(conn);
-    // On a phone: a large picture in the middle with the name below, floating buttons.
-    if (ChatHost.touch) {
-      put(head, left, h('button', { type: 'button', class: 'whom', 'aria-label': `${roomTitle(room)} 정보`, onclick: () => roomInfo(conn, id) }, roomAvatar(room, 'big'),
-        h('span', { class: 'nm' }, c?.e2ee && ic('lock', 12), h('b', { class: 'cut' }, roomTitle(room)), room.kind === 'group' && h('span', { class: 'mu num' }, n)),
-        c && !c.online && h('span', { class: 'mu wait' }, '서버에 연결하는 중…')), right, iconBtn('more', '채팅방 정보', () => roomInfo(conn, id), { px: 22 }));
+    el.classList.toggle('tall', tall());
+    if (tall()) {
+      const note = conn === LAN ? `${STATE[st] || ''} · 이 컴퓨터에만 저장` : null;
+      put(head, h('div', { class: 'ends' }, left), h('button', { type: 'button', class: 'whom', 'aria-label': `${roomTitle(room)} 정보`, title: note, onclick: () => roomInfo(conn, id) }, roomAvatar(room, 'big'),
+        h('span', { class: 'nm' }, c?.e2ee && ic('lock', 12), h('b', { class: 'cut' }, roomTitle(room)), room.kind === 'group' && h('span', { class: 'mu num' }, n), conn === LAN && h('span', { class: 'tag lan' }, 'LAN')),
+        c && !c.online && h('span', { class: 'mu wait' }, '서버에 연결하는 중…')), h('div', { class: 'ends' }, right, iconBtn('more', '채팅방 정보', () => roomInfo(conn, id), { px: ChatHost.touch ? 22 : 18 })));
       return grow();
     }
     put(head, left, roomAvatar(room), h('div', { class: 'who' }, h('b', { class: 'cut' }, roomTitle(room)), h('span', { class: 'cut' },
@@ -509,7 +512,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     if (end) stick();
   }
 
-  drawHead();
+  const unwatch = Theme.watch(() => { const end = wasEnd; drawHead(); if (end && el.isConnected) stick(); });
   drawFiles();
   open().then(() => { drawHead(); draw(); stick(); look(); });
   requestAnimationFrame(grow);
@@ -518,6 +521,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     focus: () => { if (!ChatHost.touch) ta.focus(); look(); },
     close: () => {
       closed = true;
+      unwatch();
       ro.disconnect();
       un.forEach((p) => p.then((f) => f()));
       window.removeEventListener('focus', look);
