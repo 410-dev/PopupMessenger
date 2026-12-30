@@ -91,7 +91,8 @@ main { flex: 1; min-height: 0; display: flex; position: relative; }
 .row:hover .do, .row:focus-within .do, .row.on .do { opacity: 1; }
 .row .do button.icon:hover { background: color-mix(in srgb, var(--fg) 9%, transparent); }
 .row.sub { min-height: 38px; padding: 4px 10px 4px 52px; }
-.row .fold svg { transition: transform .12s; }
+.row .fold svg { transition: transform .28s var(--spring); }
+.row { transition: background-color .12s; }
 .row .fold.open svg { transform: rotate(90deg); }
 .row.unread .t1 b, .row.unread .t2 .cut { font-weight: 700; color: var(--fg); }
 .moreline { margin: 2px 0 0 48px; }
@@ -169,6 +170,14 @@ label.check small { display: block; color: var(--mu); font-size: 12px; }
 .inline > button { flex: none; }
 .self { align-self: flex-start; margin-left: -6px; }
 .scrim { position: fixed; inset: 0; background: rgb(10 14 22 / 42%); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 20; }
+.scrim { animation: fade-in .16s ease-out; }
+.scrim.out { animation: fade-in .15s ease-in reverse both; pointer-events: none; }
+.dialog { animation: rise .3s var(--spring); }
+@keyframes rise { from { transform: translateY(14px) scale(.95); } }
+.float { animation: unfold .22s var(--spring); transform-origin: 50% 0; }
+@keyframes unfold { from { opacity: 0; transform: translateY(-6px) scale(.96); } }
+main > * { animation: turn .22s var(--out); }
+@keyframes turn { from { opacity: 0; transform: translateY(8px); } }
 .dialog { display: flex; flex-direction: column; min-width: 0; width: 380px; max-width: 100%; max-height: 100%; background: var(--raise); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; --ring: var(--raise); }
 .dialog.wide { width: 640px; }
 .dialog > header { display: flex; align-items: center; gap: 8px; padding: 14px 10px 4px 20px; }
@@ -193,7 +202,7 @@ label.check small { display: block; color: var(--mu); font-size: 12px; }
 .none { padding: 22px 8px; text-align: center; }
 .info .sec { padding: 14px 0 6px; }
 #toast { position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 12px); max-width: min(420px, calc(100% - 32px)); padding: 9px 16px; border-radius: 10px;
-  background: #22262c; color: #fff; box-shadow: var(--shadow); opacity: 0; pointer-events: none; transition: .16s; z-index: 60; overflow-wrap: anywhere; }
+  background: #22262c; color: #fff; box-shadow: var(--shadow); opacity: 0; pointer-events: none; transition: opacity .16s, transform .3s var(--spring); z-index: 60; overflow-wrap: anywhere; }
 #toast.on { opacity: 1; transform: translate(-50%, 0); }
 
 /* ---------- settings ---------- */
@@ -236,3 +245,16 @@ label.check small { display: block; color: var(--mu); font-size: 12px; }
 .corner .main { flex: 1; min-width: 0; }
 .corner .two { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: var(--mu); }
 .row .t1 .mu.cut { flex-shrink: 20; }
+
+/* ---------- the experimental look ---------- */
+[data-next] button:not(.icon, .link, .round, .fab, .tabs *, .menu *, .seg *) { border-radius: 16px; }
+[data-next] :is(button.primary:not(.danger), .fab) { background: var(--fill) var(--grad); border-color: transparent; }
+[data-next] .fab { border-radius: 50%; box-shadow: 0 8px 24px rgb(60 70 255 / 38%); }
+[data-next] .tabs button { border-radius: 17px; }
+[data-next] :is(.seg, .seg button) { border-radius: 16px; }
+[data-next] .find input:not([type=checkbox], [type=radio]) { border-radius: 16px; }
+[data-next] .row { border-radius: 14px; }
+[data-next] :is(.card, .conn) { border-radius: 18px; }
+[data-next] .dialog { border-radius: 24px; }
+[data-next] .float { border-radius: 16px; background: var(--glass); border-color: var(--rim); -webkit-backdrop-filter: blur(24px) saturate(1.8); backdrop-filter: blur(24px) saturate(1.8); }
+[data-next] .settings nav button { border-radius: 12px; }

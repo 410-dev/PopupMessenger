@@ -7,4 +7,4 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const to = path.join(here, 'ui/shared');
 fs.mkdirSync(to, { recursive: true });
-for (const f of ['base.css', 'core.js', 'chat.js']) fs.copyFileSync(path.join(here, '../ui', f), path.join(to, f));
+for (const f of ['theme.js', 'base.css', 'core.js', 'chat.js']) fs.copyFileSync(path.join(here, '../ui', f), path.join(to, f));

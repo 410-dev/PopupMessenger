@@ -25,7 +25,7 @@ const PAGE: i64 = 50;
 /// Messages of a room kept on disk.
 const KEEP: usize = 60;
 /// Larger pictures are shown as files.
-const PICTURE_MAX: u64 = 12 * 1024 * 1024;
+const PICTURE_MAX: u64 = 30 * 1024 * 1024;
 const CACHE_DAYS: u64 = 30;
 
 type R<T> = Result<T, String>;
@@ -1067,9 +1067,9 @@ pub async fn chat_file(app: AppHandle, conn: String, room: String, id: String, i
     host::use_file(&app, &p, &action).await
 }
 
-/// A picture as a data URL for the page.
+/// A picture as a data URL for the page; with `thumb` small enough for a bubble.
 #[tauri::command]
-pub async fn chat_picture(app: AppHandle, conn: String, room: String, id: String, idx: usize) -> R<String> {
+pub async fn chat_picture(app: AppHandle, conn: String, room: String, id: String, idx: usize, thumb: Option<bool>) -> R<String> {
     let size = state(&app)
         .room(&conn, &room, |r| r.msgs.iter().find(|m| m.id == id).and_then(|m| m.files.get(idx)?["size"].as_u64()))
         .flatten()
@@ -1077,24 +1077,71 @@ pub async fn chat_picture(app: AppHandle, conn: String, room: String, id: String
     if size > PICTURE_MAX {
         return Err("미리 보기에는 너무 큰 그림입니다".into());
     }
-    picture(&fetch(&app, &conn, &room, &id, idx).await?).await
+    picture(&fetch(&app, &conn, &room, &id, idx).await?, thumb == Some(true)).await
 }
 
-/// A picture file as a data URL.
-pub async fn picture(p: &Path) -> R<String> {
-    if tokio::fs::metadata(p).await.map_err(|e| e.to_string())?.len() > PICTURE_MAX {
-        return Err("미리 보기에는 너무 큰 그림입니다".into());
-    }
-    let b = tokio::fs::read(p).await.map_err(|e| e.to_string())?;
+/// A picture file as a data URL, scaled down for a bubble (`thumb`) or if it is large.
+pub async fn picture(p: &Path, thumb: bool) -> R<String> {
+    // Decoded pictures are big: a few at a time.
+    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _turn = TURNS.acquire().await.map_err(|e| e.to_string())?;
+    let p = p.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        if std::fs::metadata(&p).map_err(|e| e.to_string())?.len() > PICTURE_MAX {
+            return Err("미리 보기에는 너무 큰 그림입니다".into());
+        }
+        render(std::fs::read(&p).map_err(|e| e.to_string())?, thumb)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn render(b: Vec<u8>, thumb: bool) -> R<String> {
+    use image::{DynamicImage, ImageDecoder, ImageReader};
     // By content, not by name.
     let mime = match b.as_slice() {
         [0x89, b'P', b'N', b'G', ..] => "image/png",
         [0xff, 0xd8, 0xff, ..] => "image/jpeg",
         [b'G', b'I', b'F', b'8', ..] => "image/gif",
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        // Photos of iPhones: only Apple's web views show them, the page notices.
+        [_, _, _, _, b'f', b't', b'y', b'p', b'h', b'e', ..] | [_, _, _, _, b'f', b't', b'y', b'p', b'm', b'i', b'f', b'1', ..] => "image/heic",
         _ => return Err("그림 파일이 아닙니다".into()),
     };
-    Ok(format!("data:{mime};base64,{}", B64.encode(b)))
+    let as_is = |b: &[u8]| format!("data:{mime};base64,{}", B64.encode(b));
+    // Scaling would stop an animation.
+    let keep = match mime {
+        "image/heic" => true,
+        "image/gif" => b.len() <= 8 << 20,
+        _ => b.len() <= if thumb { 200 << 10 } else { 8 << 20 },
+    };
+    if keep {
+        return Ok(as_is(&b));
+    }
+    let max = if thumb { 960 } else { 2560 };
+    let small = || -> image::ImageResult<Vec<u8>> {
+        let mut d = ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format()?.into_decoder()?;
+        // How the camera was held.
+        let turn = d.orientation()?;
+        let mut i = DynamicImage::from_decoder(d)?;
+        if i.width().max(i.height()) > max {
+            i = i.thumbnail(max, max);
+        }
+        i.apply_orientation(turn);
+        let mut out = std::io::Cursor::new(Vec::new());
+        if i.color().has_alpha() {
+            i.to_rgba8().write_to(&mut out, image::ImageFormat::Png)?;
+        } else {
+            i.to_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 84))?;
+        }
+        Ok(out.into_inner())
+    };
+    match small() {
+        Ok(s) => Ok(format!("data:{};base64,{}", if s.starts_with(&[0xff]) { "image/jpeg" } else { "image/png" }, B64.encode(s))),
+        // A kind of picture we cannot read but the web view may.
+        Err(_) if b.len() <= 12 << 20 => Ok(as_is(&b)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -1143,5 +1190,23 @@ mod tests {
         r.more = false;
         put(&mut r, msg(6));
         assert_eq!(r.msgs.iter().map(|m| m.seq).collect::<Vec<_>>(), [9]);
+    }
+
+    #[test]
+    fn thumbnails() {
+        let noise = image::RgbImage::from_fn(2000, 1000, |x, y| image::Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]));
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        noise.write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+        let mut jpg = jpg.into_inner();
+        assert!(jpg.len() > 200 << 10);
+        // Exif: turned by 90 degrees.
+        let exif = b"\xff\xe1\x00\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        jpg.splice(2..2, exif.iter().copied());
+        let url = render(jpg, true).unwrap();
+        let b = B64.decode(url.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
+        let i = image::load_from_memory(&b).unwrap();
+        assert_eq!((i.width(), i.height()), (480, 960));
+        assert!(render(b"MZ not a picture".to_vec(), true).is_err());
+        assert!(render(b"\0\0\0\x18ftypheic....".to_vec(), true).unwrap().starts_with("data:image/heic"));
     }
 }

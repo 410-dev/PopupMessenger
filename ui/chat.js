@@ -76,10 +76,12 @@ function roomRow(r, { on, onclick, ondblclick, onmenu }) {
       count(r.unread, r.muted))));
 }
 
-const PICTURE = /\.(png|jpe?g|gif|webp)$/i;
+const PICTURE = /\.(png|jpe?g|jfif|gif|webp|hei[cf])$/i;
+const PICTURE_MAX = 30 * 1048576; // as in chat.rs
+const isPicture = (f) => PICTURE.test(f.name) && f.size != null && f.size <= PICTURE_MAX;
 // Double-clicking a program someone sent must not run it: these are saved instead.
 const PROGRAM = /\.(exe|msi|bat|cmd|com|scr|ps1|vbs|js|jse|wsf|hta|lnk|reg|jar|app|command|pkg|dmg|sh|desktop|appimage|deb|rpm)$/i;
-const pictures = new Map(); // "message/index" -> data URL
+const pictures = new Map(); // "message/index" -> data URL of a small copy
 const drafts = new Map(); // "conn/room" -> unsent text
 
 /** A chat room. Returns {el, close, focus, drop}. */
@@ -96,12 +98,19 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   let error = '';
   let lastSent = 0;
   let sentRead = 0;
+  let was = null; // whether the connection was usable
+  let held = false; // a message is being swiped: do not redraw under the finger
+  let late = false;
+  const shots = new Map(); // "message/index" -> its <img>, kept so that redrawing does not flicker
+  const failed = new Set(); // pictures that could not be loaded; tried again when online again
+  let known = null; // ids of the messages shown so far: only new ones pop in
+  const born = new Map(); // id -> when it appeared
   const typing = new Map(); // account -> timer
   const progress = new Map(); // message id or "id/idx" -> 0..1
 
   const head = h('div', { class: 'room-head' });
   const log = h('div', { class: 'log', role: 'log' });
-  const typingEl = h('div', { class: 'typing', 'aria-live': 'polite' });
+  const typingEl = h('div', { class: 'line first writing', role: 'status' });
   const jump = h('button', { type: 'button', class: 'jump', hidden: true, onclick: () => { stick(); } }, ic('down', 15), '최근 메시지로');
   const refEl = h('div', { class: 'ref', hidden: true });
   const filesEl = h('div', { class: 'put', hidden: true });
@@ -112,16 +121,41 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   } });
   const go = h('button', { type: 'button', class: 'round go', title: '보내기', 'aria-label': '보내기', onclick: () => submit() }, ic('send', 19));
   const add = h('button', { type: 'button', class: 'round', title: '파일 첨부', 'aria-label': '파일 첨부', onclick: async () => addFiles(await ChatHost.pickFiles()) }, ic('clip', 19));
-  const write = h('div', { class: 'write' }, jump, refEl, filesEl, h('div', { class: 'box' }, add, ta, go));
-  const el = h('div', { class: 'room' }, head, log, typingEl, write);
+  const box = h('div', { class: 'box' }, refEl, filesEl, h('div', { class: 'bar1' }, add, ta, go));
+  const write = h('div', { class: 'write' }, jump, box);
+  const el = h('div', { class: `room${ChatHost.touch ? ' tall' : ''}` }, ChatHost.touch ? [log, head] : [head, log], write);
 
   const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-  const stick = () => { log.scrollTop = log.scrollHeight; jump.hidden = true; markRead(); };
+  let laid = ''; // sizes when last at the end
+  const sizes = () => `${log.clientHeight}/${log.scrollHeight}`;
+  const stick = () => { log.scrollTop = log.scrollHeight; laid = sizes(); jump.hidden = true; markRead(); };
   const usable = () => { const c = Chat.conn(conn); return c && c.online && c.chat; };
 
+  /** Changes the writing box; if that makes it higher or lower, it springs there. */
+  let morphing = null;
+  let depth = 0;
+  function morph(change) {
+    if (depth || !box.isConnected) return change();
+    const from = box.offsetHeight;
+    depth++;
+    change();
+    depth--;
+    const mine = morphing;
+    morphing = null;
+    mine?.cancel();
+    const to = box.offsetHeight;
+    if (Math.abs(to - from) < 2) return;
+    morphing = spring(box, (v) => ({ height: `${from + (to - from) * v}px` }), { ms: 420, bounce: 0.55 });
+    if (!morphing) return;
+    box.classList.add('moving');
+    const a = morphing;
+    a.onfinish = a.oncancel = () => { if (morphing === a || !morphing) box.classList.remove('moving'); if (morphing === a) morphing = null; };
+  }
   function grow() {
-    ta.style.height = 'auto';
-    ta.style.height = `${Math.min(ta.scrollHeight + 2, 150)}px`;
+    morph(() => {
+      ta.style.height = 'auto';
+      ta.style.height = `${Math.min(ta.scrollHeight, 150)}px`;
+    });
     go.disabled = !usable() || (!ta.value.trim() && !files.length);
   }
 
@@ -131,6 +165,13 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     const st = roomState(room);
     const sub = conn === LAN ? `${STATE[st] || ''} · 이 컴퓨터에만 저장` : room.kind === 'group' ? `${n}명` : st ? STATE[st] : others(room).length ? '' : '내 기기 사이에서 메모와 파일을 주고받습니다';
     const c = Chat.conn(conn);
+    // On a phone: a large picture in the middle with the name below, floating buttons.
+    if (ChatHost.touch) {
+      put(head, left, h('button', { type: 'button', class: 'whom', 'aria-label': `${roomTitle(room)} 정보`, onclick: () => roomInfo(conn, id) }, roomAvatar(room, 'big'),
+        h('span', { class: 'nm' }, c?.e2ee && ic('lock', 12), h('b', { class: 'cut' }, roomTitle(room)), room.kind === 'group' && h('span', { class: 'mu num' }, n)),
+        c && !c.online && h('span', { class: 'mu wait' }, '서버에 연결하는 중…')), right, iconBtn('more', '채팅방 정보', () => roomInfo(conn, id), { px: 22 }));
+      return grow();
+    }
     put(head, left, roomAvatar(room), h('div', { class: 'who' }, h('b', { class: 'cut' }, roomTitle(room)), h('span', { class: 'cut' },
       c && !c.online ? '서버에 연결하는 중…' : [sub, c?.e2ee && '종단간 암호화'].filter(Boolean).join(' · '))),
     right, iconBtn('more', '채팅방 정보', () => roomInfo(conn, id)));
@@ -139,21 +180,13 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
 
   function fileView(m, f, i) {
     const k = `${m.id}/${i}`;
-    if (!m.pending && !m.files_expired && PICTURE.test(f.name) && f.size <= 12 * 1048576 && pictures.get(k) !== null) {
-      const img = h('img', { class: 'pic', alt: f.name, title: f.name, onclick: () => lookAt(m, f, i) });
-      if (pictures.has(k)) img.src = pictures.get(k);
-      else {
-        img.classList.add('wait');
-        const end = atEnd();
-        call('chat_picture', { conn, room: id, id: m.id, idx: i }).then((u) => {
-          pictures.set(k, u);
-          img.onload = () => { img.classList.remove('wait'); if (end) stick(); };
-          img.src = u;
-        }).catch(() => { pictures.set(k, null); draw(); });
-      }
-      return img;
-    }
     const p = progress.get(m.pending ? m.id : k);
+    if (!m.files_expired && isPicture(f) && !failed.has(k) && (!m.pending || f.thumb)) {
+      if (!pictures.has(k) && f.thumb) pictures.set(k, f.thumb);
+      const img = shots.get(k) || picture(k, m, i, f);
+      img.onclick = m.pending ? null : () => lookAt(m, f, i);
+      return m.pending && !m.failed ? h('div', { class: 'sending' }, img, h('progress', { max: 1, value: p || 0 })) : img;
+    }
     const act = async (action) => {
       if (progress.has(k)) return;
       progress.set(k, 0);
@@ -178,11 +211,25 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
       ready && !ChatHost.touch && items.map(([i, t, g]) => iconBtn(i, t, g)));
   }
 
+  /** The small copy of a picture. What cannot be shown becomes a card like other files. */
+  function picture(k, m, i, f) {
+    const img = h('img', { class: 'pic wait', alt: f.name, title: f.name, draggable: false });
+    const give = () => { shots.delete(k); pictures.delete(k); failed.add(k); draw(); };
+    shots.set(k, img);
+    img.onload = () => { const end = wasEnd; img.classList.remove('wait'); if (end) stick(); };
+    img.onerror = give;
+    if (pictures.has(k)) img.src = pictures.get(k);
+    else call('chat_picture', { conn, room: id, id: m.id, idx: i, thumb: true }).then((u) => { pictures.set(k, u); img.src = u; }, give);
+    return img;
+  }
+
   function lookAt(m, f, i) {
-    const img = h('img', { src: pictures.get(`${m.id}/${i}`), alt: f.name, style: 'max-width:100%;max-height:70vh;border-radius:8px;display:block;margin:0 auto' });
+    const img = h('img', { class: 'full', src: pictures.get(`${m.id}/${i}`), alt: f.name });
     ChatHost.dialog(f.name, img, { ok: '저장', wide: true, onok: async () => {
       try { await call('chat_file', { conn, room: id, id: m.id, idx: i, action: 'save' }); ChatHost.toast('저장했습니다'); } catch (e) { ChatHost.toast(errText(e)); }
     } });
+    // The small copy until the picture itself is there.
+    call('chat_picture', { conn, room: id, id: m.id, idx: i }).then((u) => { img.src = u; }, () => {});
   }
 
   const answer = (m) => {
@@ -216,10 +263,69 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
         m.failed && h('div', { class: 'retry' }, h('span', { class: 'er' }, m.error), ' ', h('a', { onclick: () => send(m) }, '다시 보내기'), ' · ', h('a', { onclick: () => { pending = pending.filter((x) => x !== m); draw(); } }, '지우기'))),
       h('div', { class: 'meta' }, meta),
       normal && !ChatHost.touch && h('div', { class: 'acts' }, actions(m).map(([i, t, f]) => h('button', { type: 'button', title: t, 'aria-label': t, onclick: f }, ic(i, 14)))));
+    if (normal && ChatHost.touch) swipe(e, () => answer(m));
     if (normal && ChatHost.touch) longPress(e, () => {
       const close = ChatHost.dialog('', h('div', { class: 'menu' }, actions(m).map(([i, t, f]) => h('button', { type: 'button', onclick: async () => { await close(); f(); } }, ic(i, 18), t))), {});
     });
     return e;
+  }
+
+  /** Pulling a message sideways answers it; let go, it springs back. */
+  function swipe(e, done) {
+    const FAR = 56;
+    let from = null;
+    let dx = 0;
+    let on = false;
+    let far = false;
+    const hint = h('span', { class: 'pull', 'aria-hidden': 'true' }, ic('reply', 18));
+    e.append(hint);
+    e.addEventListener('pointerdown', (ev) => {
+      // The edges belong to the system's back gesture.
+      if (!ev.isPrimary || ev.clientX < 20 || ev.clientX > innerWidth - 20) return;
+      from = [ev.clientX, ev.clientY];
+      on = far = false;
+      dx = 0;
+    });
+    e.addEventListener('pointermove', (ev) => {
+      if (!from) return;
+      const x = ev.clientX - from[0], y = ev.clientY - from[1];
+      if (!on) {
+        if (Math.abs(y) > 12 && Math.abs(y) > Math.abs(x)) { from = null; return; }
+        if (Math.abs(x) < 10 || Math.abs(x) < Math.abs(y) * 1.4) return;
+        on = held = true;
+        from[0] += Math.sign(x) * 10;
+        e.getAnimations().forEach((a) => a.cancel());
+        try { e.setPointerCapture(ev.pointerId); } catch { /* the finger is already gone */ }
+        return;
+      }
+      // Heavier the further it goes.
+      dx = Math.sign(x) * (Math.abs(x) <= FAR ? Math.abs(x) : FAR + (Math.abs(x) - FAR) * 0.22);
+      e.style.transform = `translateX(${dx}px)`;
+      hint.classList.toggle('end', dx < 0);
+      hint.style.opacity = Math.min(1, Math.abs(dx) / FAR);
+      hint.style.setProperty('--s', 0.5 + 0.5 * Math.min(1, Math.abs(dx) / FAR));
+      const now = Math.abs(x) >= FAR;
+      if (now !== far) { far = now; hint.classList.toggle('far', far); if (far) ChatHost.haptic?.(); }
+    });
+    const end = (ev) => {
+      if (!from && !on) return;
+      from = null;
+      if (!on) return;
+      on = held = false;
+      const at = dx;
+      e.style.transform = '';
+      hint.style.opacity = '';
+      hint.classList.remove('far');
+      spring(e, (v) => ({ transform: `translateX(${at * (1 - v)}px)` }), { ms: 520, bounce: 0.8 });
+      // The finger going up is not a tap on what is in the message.
+      const eat = (c) => { c.stopPropagation(); c.preventDefault(); };
+      e.addEventListener('click', eat, { capture: true, once: true });
+      setTimeout(() => e.removeEventListener('click', eat, true), 60);
+      if (far && ev.type === 'pointerup') done();
+      if (late) setTimeout(() => { if (late && !held) draw(); }, 540);
+    };
+    e.addEventListener('pointerup', end);
+    e.addEventListener('pointercancel', end);
   }
 
   function jumpTo(mid) {
@@ -232,6 +338,8 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
 
   function draw() {
     if (!room || closed) return;
+    if (held) { late = true; return; }
+    late = false;
     const end = atEnd();
     const bottom = log.scrollHeight - log.scrollTop;
     const all = [...msgs, ...pending];
@@ -246,26 +354,40 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
       if (m.kind === 'sys') { out.push(h('div', { class: 'sys' }, sysText(m))); prev = null; return; }
       const next = all[i + 1];
       const same = (a, b) => a && b && a.kind === 'msg' && b.kind === 'msg' && a.from === b.from && b.ts - a.ts < 300000 && sameDay(a.ts, b.ts);
-      out.push(line(m, !same(prev, m), !same(m, next) || clock(m.ts) !== clock(next.ts)));
+      const e = line(m, !same(prev, m), !same(m, next) || clock(m.ts) !== clock(next.ts));
+      if (known && !known.has(m.id)) { known.add(m.id); if (i >= all.length - 5) born.set(m.id, Date.now()); }
+      // Drawn again meanwhile (sent, read): the movement goes on where it was.
+      const age = Date.now() - (born.get(m.id) || 0);
+      if (age < 420) { e.classList.add('new'); e.style.animationDelay = `${-age}ms`; } else born.delete(m.id);
+      out.push(e);
       prev = m;
     });
+    if (!known && loaded) known = new Set(all.map((m) => m.id));
+    if (typingEl.childNodes.length) out.push(typingEl);
     put(log, out);
     // Stay at the end, or keep what is being read where it is.
     if (end) stick(); else { log.scrollTop = log.scrollHeight - bottom; jump.hidden = atEnd(); }
   }
 
   function drawRef() {
-    refEl.hidden = !ref;
-    if (ref) put(refEl, h('div', {}, h('b', {}, `${ref.name}에게 답장`), h('div', { class: 'cut mu' }, ref.text)), iconBtn('x', '답장 취소', () => { ref = null; drawRef(); }));
+    morph(() => {
+      refEl.hidden = !ref;
+      if (ref) put(refEl, ic('reply', 17), h('div', { class: 'cut', title: `${ref.name}에게 답장` }, h('b', {}, ref.name), ` ${ref.text}`), iconBtn('x', '답장 취소', () => { ref = null; drawRef(); }, { px: 14 }));
+    });
   }
   function drawFiles() {
-    filesEl.hidden = !files.length;
-    put(filesEl, files.map((f) => h('span', { class: 'fchip' }, h('span', { class: 'cut', title: f.name }, f.name), h('span', { class: 'mu' }, f.size != null ? size(f.size) : ''),
-      h('button', { type: 'button', 'aria-label': `${f.name} 빼기`, onclick: () => { files = files.filter((x) => x !== f); ChatHost.dropFile?.(f); drawFiles(); } }, ic('x', 13)))));
+    morph(() => drawChips());
     grow();
   }
+  function drawChips() {
+    filesEl.hidden = !files.length;
+    put(filesEl, files.map((f) => h('span', { class: `fchip${f.thumb ? ' shot' : ''}` }, f.thumb && h('img', { src: f.thumb, alt: '', onerror: () => { f.thumb = null; drawFiles(); } }), h('span', { class: 'cut', title: f.name }, f.name), h('span', { class: 'mu' }, f.size != null ? size(f.size) : ''),
+      h('button', { type: 'button', 'aria-label': `${f.name} 빼기`, onclick: () => { files = files.filter((x) => x !== f); ChatHost.dropFile?.(f); drawFiles(); } }, ic('x', 13)))));
+  }
   function addFiles(list) {
-    files.push(...(list || []).filter((f) => !files.some((x) => x.ref === f.ref)));
+    const more = (list || []).filter((f) => !files.some((x) => x.ref === f.ref));
+    files.push(...more);
+    for (const f of more) if (isPicture(f)) invoke('file_thumb', { ref: f.ref }).then((u) => { f.thumb = u; if (files.includes(f)) drawFiles(); }, () => {});
     drawFiles();
     ta.focus();
   }
@@ -287,7 +409,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   function submit() {
     const text = ta.value.trim();
     if (go.disabled || (!text && !files.length)) return;
-    const m = { id: newId(), kind: 'msg', pending: true, from: room.me, from_name: '', seq: Infinity, ts: Date.now(), text, reply: ref, files: files.map((f) => ({ name: f.name, size: f.size || 0 })), refs: files.map((f) => f.ref) };
+    const m = { id: newId(), kind: 'msg', pending: true, from: room.me, from_name: '', seq: Infinity, ts: Date.now(), text, reply: ref, files: files.map((f) => ({ name: f.name, size: f.size || 0, thumb: f.thumb })), refs: files.map((f) => f.ref) };
     pending.push(m);
     ta.value = '';
     drafts.delete(key);
@@ -334,13 +456,16 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   document.addEventListener('visibilitychange', look);
   // Opening the keyboard or resizing keeps the newest message in view.
   let wasEnd = true;
-  log.addEventListener('scroll', () => { wasEnd = atEnd(); });
+  // Moved away from the end by the user, or only by a change of the layout?
+  log.addEventListener('scroll', () => { if (atEnd()) { wasEnd = true; laid = sizes(); } else if (wasEnd && laid !== sizes()) stick(); else wasEnd = false; });
   const ro = new ResizeObserver(() => { if (wasEnd) stick(); });
   ro.observe(log);
 
   /** The page calls this after reloading `Chat`. */
   async function refresh() {
     room = Chat.room(conn, id) || room;
+    if (usable() && was === false) failed.clear();
+    was = !!usable();
     if (loaded) await reload().catch(() => {});
     else await open();
     drawHead();
@@ -356,7 +481,8 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   }
   const un = [
     listen('chat-typing', ({ payload: p }) => {
-      if (p.conn !== conn || p.room !== id || !room) return;
+      // Not what I write on another device.
+      if (p.conn !== conn || p.room !== id || !room || p.account === room.me) return;
       clearTimeout(typing.get(p.account));
       typing.set(p.account, setTimeout(() => { typing.delete(p.account); drawTyping(); }, 4500));
       drawTyping();
@@ -369,8 +495,18 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     }),
   ];
   function drawTyping() {
-    const names = room.members.filter((m) => typing.has(m.account)).map(memberName);
-    typingEl.textContent = names.length ? `${names.slice(0, 3).join(', ')}님이 입력 중…` : '';
+    const who = room.members.filter((m) => typing.has(m.account));
+    const names = who.map(memberName);
+    const said = names.length ? `${names.slice(0, 3).join(', ')}님이 입력 중` : '';
+    if (typingEl.dataset.said === said) return;
+    typingEl.dataset.said = said;
+    const end = atEnd();
+    if (!said) { typingEl.remove(); put(typingEl); if (end) stick(); return; }
+    typingEl.setAttribute('aria-label', said);
+    put(typingEl, h('div', { class: 'face' }, avatar(names[0])), h('div', { class: 'stack' }, room.kind === 'group' && h('div', { class: 'name cut' }, names.slice(0, 3).join(', ')),
+      h('div', { class: 'bubble dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'))));
+    if (!typingEl.isConnected && !held) log.append(typingEl);
+    if (end) stick();
   }
 
   drawHead();

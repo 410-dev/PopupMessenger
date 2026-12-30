@@ -50,7 +50,8 @@ function dialog(title, body, { ok, danger, onok, onclose, wide } = {}) {
     const i = layers.indexOf(shut);
     if (i < 0) return;
     layers.splice(i, 1);
-    scrim.remove();
+    if (still.matches) scrim.remove();
+    else { scrim.classList.add('out'); setTimeout(() => scrim.remove(), 150); }
     onclose?.();
     if (before?.isConnected) before.focus();
   };
@@ -812,6 +813,8 @@ async function settings() {
     download_dir: h('input', { value: s.download_dir }),
     extra_hosts: h('input', { value: s.extra_hosts, placeholder: '예: 10.0.1.23, 10.0.2.5:55001' }),
     scan_span: h('input', { type: 'number', min: 1, value: s.scan_span }),
+    theme: pick(Theme.MODES, Theme.now.mode),
+    next: h('input', { type: 'checkbox', checked: Theme.now.next }),
     start_tab: pick(TABS.map(([v, , t]) => [v, t]), s.start_tab),
     recent_max: h('input', { type: 'number', min: 1, max: 30, value: s.recent_max }),
     people_order: pick([['lan', 'LAN 우선'], ['relay', '릴레이 우선'], ['hide_lan', 'LAN 사용자 가리기'], ['hide_relay', '릴레이 사용자 가리기']], s.people_order),
@@ -831,6 +834,7 @@ async function settings() {
     ['users', '내 정보', () => [field('이름', f.name), nameWarn, field('서명 (새 쪽지와 답장 끝에 붙습니다)', f.signature),
       h('fieldset', {}, h('legend', {}, '사용자를 두 번 누르면'), radio('dblclick', 'note', '쪽지 보내기', '', s.dblclick !== 'chat'), radio('dblclick', 'chat', '채팅 열기', '채팅할 수 없는 사람에게는 쪽지를 씁니다', s.dblclick === 'chat'))]],
     ['layout', '모양', () => [
+      field('테마', f.theme), h('label', { class: 'check' }, f.next, h('span', {}, '차세대 테마 (실험적)', h('small', {}, '더 선명한 색과 떠 있는 유리 느낌의 화면입니다. 위의 테마와 함께 적용됩니다'))),
       field('앱을 열면 보이는 화면', f.start_tab),
       h('fieldset', {}, h('legend', {}, '사용자 화면에 보이기'), check('show_mine', '내 기기'), check('show_recent', '최근 연락'), h('div', { class: 'inline', style: 'padding-left:24px' }, field('최근 연락 최대 인원', f.recent_max), h('span'))),
       h('div', { class: 'inline' }, field('사용자 목록', f.people_order), field('한 번에 표시할 사용자 수', f.people_max)),
@@ -857,7 +861,7 @@ async function settings() {
     const int = (k, min, max) => Math.min(max, Math.max(min, parseInt(f[k].value, 10) || s[k]));
     Object.assign(n, { recent_max: int('recent_max', 1, 30), people_max: int('people_max', 10, 1000) });
     for (const k of ['name', 'signature', 'download_dir', 'extra_hosts', 'start_tab', 'people_order']) n[k] = f[k].value;
-    try { await invoke('save_settings', { s: n }); close(); } catch (x) { err.textContent = errText(x); }
+    try { await invoke('save_settings', { s: n }); Theme.set({ mode: f.theme.value, next: f.next.checked }); close(); } catch (x) { err.textContent = errText(x); }
   }
   const nav = h('nav');
   const bar = h('div', { class: 'bar' }, err, h('button', { type: 'button', onclick: close }, '취소'), h('button', { class: 'primary' }, '저장'));
@@ -1073,6 +1077,8 @@ const ChatHost = {
   pickFiles: async () => asFiles(await invoke('pick_files')),
   viewing: (conn, room) => invoke('chat_viewing', { conn, room }),
 };
+// The title bar goes with the page.
+Theme.watch(({ mode, dark }) => win.setTheme?.(mode === 'system' ? null : dark ? 'dark' : 'light').catch(() => {}));
 const views = { main, room: roomView, popup, sent, compose, pick, recv, settings, relaysetup, toast: corner };
 
 // Renders first and only then shows the window, so a pre-warmed (spare) window

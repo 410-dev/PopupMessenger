@@ -29,6 +29,14 @@ const CASES = [
   ['chat-room-e2ee', tab('chat'), [[940, 660]], async (p) => { await room(p); await p.hover('.line.me >> nth=0'); }, { e2ee: true }],
   ['chat-write', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.click('.write .round >> nth=0'); await p.fill('.write textarea', '여러 줄\n입력\n확인'); await p.hover('.line.first:not(.me) >> nth=-1'); await p.click('.line:hover .acts button >> nth=0'); }],
   ['chat-failed', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.fill('.write textarea', '안 가는 메시지'); await p.keyboard.press('Enter'); await p.waitForSelector('.retry'); }, { sendfail: true }],
+  ['chat-typing', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.evaluate(() => window.__emit('chat-typing', { conn: 'c1', room: 'team', account: 'kim' })); await p.waitForSelector('.dots'); }],
+  ['chat-reply', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.hover('.line.first:not(.me) >> nth=-1'); await p.click('.line:hover .acts button >> nth=0'); await p.click('[aria-label="파일 첨부"]'); await p.waitForSelector('.fchip img'); }],
+  ['chat-nopicture', tab('chat'), [[700, 520]], room, { nopic: true }],
+  ['oled-chat', tab('chat'), [[940, 660]], room, { theme: { mode: 'oled' } }],
+  ['next-people', tab('people'), MAIN, null, { theme: { next: true } }],
+  ['next-chat', tab('chat'), [[940, 660]], room, { theme: { next: true } }],
+  ['next-oled', tab('chat'), [[940, 660]], room, { theme: { mode: 'oled', next: true } }],
+  ['next-settings', { v: 'settings' }, [[720, 600]], click('[title="모양"]'), { theme: { next: true } }],
   ['chat-menu', tab('chat'), [[440, 780], [360, 420]], async (p) => { await p.click('.roomrow >> nth=0', { button: 'right' }); await p.waitForSelector('.float'); }],
   ['chat-delete', tab('chat'), [[440, 780]], async (p) => { await p.click('.roomrow >> nth=0', { button: 'right' }); await p.click('text=채팅방 삭제하기'); }],
   ['chat-rename', tab('chat'), [[440, 780]], async (p) => { await p.click('text=최수진', { button: 'right' }); await p.click('text=채팅방 이름 설정'); }],
@@ -68,7 +76,7 @@ const b = await launch();
 let bad = 0;
 let n = 0;
 for (const [name, view, sizes, act, mock] of CASES) {
-  if (only && !name.startsWith(only)) continue;
+  if (only && !new RegExp(`^${only}`).test(name)) continue;
   for (const [width, height] of sizes) {
     for (const scheme of ['light', 'dark']) {
       const page = await b.newPage({ viewport: { width, height }, colorScheme: scheme, reducedMotion: 'reduce', locale: 'ko-KR' });

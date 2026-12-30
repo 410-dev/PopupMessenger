@@ -93,6 +93,14 @@ impl<R: Runtime> Native<R> {
         let _ = self.call::<serde_json::Value>("insets", "");
     }
 
+    /// Colors of the system's own parts (status bar, keyboard) to go with the page.
+    pub fn appearance(&self, mode: &str, dark: bool) {
+        #[cfg(mobile)]
+        let _ = self.handle.run_mobile_plugin::<serde_json::Value>("appearance", serde_json::json!({ "mode": mode, "dark": dark }));
+        #[cfg(not(mobile))]
+        let _ = (mode, dark);
+    }
+
     /// A short tap of the vibration motor when a message arrives.
     pub fn haptic(&self) {
         #[cfg(mobile)]

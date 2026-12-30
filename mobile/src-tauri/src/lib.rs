@@ -56,6 +56,18 @@ async fn insets(app: AppHandle) {
     app.native().insets();
 }
 
+/// The colors of the system bars: `mode` "system", "light" or "dark", and what it comes to.
+#[tauri::command]
+async fn appearance(app: AppHandle, mode: String, dark: bool) {
+    app.native().appearance(&mode, dark);
+}
+
+/// A swiped message is far enough to be answered.
+#[tauri::command]
+async fn haptic(app: AppHandle) {
+    app.native().haptic();
+}
+
 // ---------------------------------------------------------------- joining
 
 #[tauri::command]
@@ -376,6 +388,13 @@ fn stage_drop(st: State<App>, token: String) {
     }
 }
 
+/// A small picture of a staged attachment.
+#[tauri::command]
+async fn file_thumb(app: AppHandle, r#ref: String) -> R<String> {
+    let path = app.state::<App>().store.staged.lock().unwrap().get(&r#ref).map(|s| s.path.clone()).ok_or("첨부파일이 없습니다")?;
+    chat::picture(&path, true).await
+}
+
 /// Opens, shares or saves a received attachment.
 #[tauri::command]
 async fn file_action(app: AppHandle, path: String, action: String) -> R<String> {
@@ -586,6 +605,9 @@ pub fn run() {
             boot,
             foreground,
             insets,
+            appearance,
+            haptic,
+            file_thumb,
             probe,
             join,
             sso,

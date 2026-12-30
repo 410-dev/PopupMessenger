@@ -13,6 +13,10 @@ struct KeepRunningArgs: Decodable {
   let on: Bool
 }
 
+struct AppearanceArgs: Decodable {
+  let mode: String
+}
+
 class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate, UNUserNotificationCenterDelegate {
   // Kept alive while its preview is on screen.
   private var doc: UIDocumentInteractionController?
@@ -253,6 +257,15 @@ class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate, UNUserNotif
     if task != .invalid {
       UIApplication.shared.endBackgroundTask(task)
       task = .invalid
+    }
+  }
+
+  /// The status bar and the keyboard follow the page's theme.
+  @objc public func appearance(_ invoke: Invoke) throws {
+    let mode = try invoke.parseArgs(AppearanceArgs.self).mode
+    DispatchQueue.main.async {
+      self.page?.window?.overrideUserInterfaceStyle = mode == "dark" ? .dark : mode == "light" ? .light : .unspecified
+      invoke.resolve()
     }
   }
 

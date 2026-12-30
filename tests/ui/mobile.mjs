@@ -14,6 +14,16 @@ const tab = (n) => (p) => p.click(`nav.tabs button >> nth=${n}`);
 const then = (...fs) => async (p) => { for (const f of fs) { await f(p); await p.waitForTimeout(60); } };
 const click = (sel) => (p) => p.click(sel);
 const room = then(tab(1), click('.roomrow >> nth=0'), (p) => p.waitForSelector('.line'));
+// The last message of someone else, pulled sideways.
+const swipe = async (p, by) => {
+  const b = await p.locator('.line.first:not(.me) .bubble').last().boundingBox();
+  const x = Math.min(b.x + 60, 300), y = b.y + b.height / 2;
+  await p.mouse.move(x, y);
+  await p.mouse.down();
+  for (let i = 1; i <= 6; i++) await p.mouse.move(x + (by * i) / 6, y);
+  await p.mouse.up();
+  await p.waitForTimeout(80);
+};
 const settings = click('[aria-label="설정"]');
 const setup = (n) => async (p) => {
   await p.fill('input >> nth=0', 'https://relay.example.com'); await p.fill('input >> nth=1', 'ssk'); await p.click('.btn.primary'); await p.waitForTimeout(60);
@@ -29,6 +39,22 @@ const CASES = [
   ['chat-room', room, ALL],
   ['chat-room-keyboard', then(room, (p) => p.evaluate(() => window.__pmInsets(24, 0, 0, 0, 300)), (p) => p.fill('.write textarea', '두 줄로\n쓰는 중')), [[412, 915], [320, 568]]],
   ['chat-files', then(room, async (p) => { const c = p.waitForEvent('filechooser'); await p.click('[aria-label="파일 첨부"]'); await (await c).setFiles([{ name: '아주-긴-이름의-파일-하나-둘-셋-넷-다섯.pdf', mimeType: 'application/pdf', buffer: Buffer.from('x') }]); }), [[320, 568]]],
+  ['chat-swipe', then(room, (p) => swipe(p, 90), async (p) => { if (!(await p.textContent('.write .ref')).includes('김철수')) throw new Error('not answering'); }), ALL],
+  ['chat-swipe-short', then(room, (p) => swipe(p, 40), async (p) => { if (await p.isVisible('.write .ref')) throw new Error('answers too early'); if (await p.evaluate(() => [...document.querySelectorAll('.line')].some((e) => e.style.transform))) throw new Error('did not go back'); }), USUAL],
+  ['chat-typing', then(room, (p) => p.evaluate(() => window.__emit('chat-typing', { conn: 'c1', room: 'team', account: 'kim' })), (p) => p.waitForSelector('.dots')), USUAL],
+  ['chat-me-typing', then(room, (p) => p.evaluate(() => window.__emit('chat-typing', { conn: 'c1', room: 'team', account: 'me' })), async (p) => { if (await p.locator('.dots').count()) throw new Error('shows my own typing'); }), USUAL],
+  ['chat-picture', then(room, (p) => p.locator('.pic').first().scrollIntoViewIfNeeded(), async (p) => { if (!await p.evaluate(() => document.querySelector('.pic').naturalWidth)) throw new Error('no thumbnail'); }), USUAL],
+  ['chat-direct', then(tab(1), click('.roomrow >> nth=2'), (p) => p.waitForSelector('.line')), ALL],
+  ['chat-offline', room, USUAL, { conn: { state: 'connecting' }, down: true }],
+  ['oled', null, USUAL, { theme: { mode: 'oled' } }],
+  ['oled-room', room, USUAL, { theme: { mode: 'oled' } }],
+  ['oled-settings', settings, USUAL, { theme: { mode: 'oled' } }],
+  ['next', null, ALL, { theme: { next: true } }],
+  ['next-tabs', tab(2), USUAL, { theme: { next: true } }],
+  ['next-room', then(room, (p) => swipe(p, -90)), ALL, { theme: { next: true } }],
+  ['next-oled-room', room, USUAL, { theme: { mode: 'oled', next: true } }],
+  ['next-settings', settings, ALL, { theme: { next: true } }],
+  ['next-sheet', then(tab(3), click('[aria-label="더 보기"]')), USUAL, { theme: { next: true } }],
   ['chat-menu', then(room, (p) => p.evaluate(() => { const e = [...document.querySelectorAll('.line.me')].pop(); e.dispatchEvent(new Event('touchstart')); }), (p) => p.waitForSelector('.menu')), USUAL],
   ['chat-file', then(room, click('.fcard >> nth=0')), USUAL],
   ['chat-info', then(room, click('[aria-label="채팅방 정보"]')), ALL],
@@ -61,7 +87,7 @@ const b = await launch();
 let bad = 0;
 let n = 0;
 for (const [name, act, sizes, mock] of CASES) {
-  if (process.env.ONLY && !name.startsWith(process.env.ONLY)) continue;
+  if (process.env.ONLY && !new RegExp(`^${process.env.ONLY}`).test(name)) continue;
   for (const [width, height] of sizes) {
     for (const scheme of ['light', 'dark']) {
       const page = await b.newPage({ viewport: { width, height }, colorScheme: scheme, reducedMotion: 'reduce', locale: 'ko-KR', hasTouch: true, isMobile: true });

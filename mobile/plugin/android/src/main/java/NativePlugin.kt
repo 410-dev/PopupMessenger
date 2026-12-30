@@ -22,6 +22,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -41,6 +42,12 @@ class PmFileProvider : FileProvider()
 @InvokeArg
 class PathArgs {
     var path: String = ""
+}
+
+@InvokeArg
+class AppearanceArgs {
+    var mode: String = "system"
+    var dark: Boolean = false
 }
 
 @TauriPlugin
@@ -309,6 +316,20 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
     fun insets(invoke: Invoke) {
         activity.runOnUiThread {
             webView?.let { ViewCompat.requestApplyInsets(it) }
+            invoke.resolve()
+        }
+    }
+
+    /** Light or dark icons in the system bars: the page may differ from the system. */
+    @Command
+    fun appearance(invoke: Invoke) {
+        val dark = invoke.parseArgs(AppearanceArgs::class.java).dark
+        activity.runOnUiThread {
+            activity.window?.let {
+                val c = WindowCompat.getInsetsController(it, it.decorView)
+                c.isAppearanceLightStatusBars = !dark
+                c.isAppearanceLightNavigationBars = !dark
+            }
             invoke.resolve()
         }
     }

@@ -503,6 +503,12 @@ fn relay_accept_keys(app: AppHandle, id: String) {
     relay::accept_keys(&app, &id);
 }
 
+/// A small picture of a file about to be sent.
+#[tauri::command]
+async fn file_thumb(r#ref: String) -> Result<String, String> {
+    chat::picture(std::path::Path::new(&r#ref), true).await
+}
+
 /// This app's page in the system's notification settings.
 #[tauri::command]
 fn open_notification_settings(app: AppHandle) -> Result<(), String> {
@@ -601,6 +607,7 @@ fn main() {
             relay_accept_keys,
             open_relay_setup,
             open_notification_settings,
+            file_thumb,
             chat::chat_status,
             chat::chat_rooms,
             chat::chat_open,

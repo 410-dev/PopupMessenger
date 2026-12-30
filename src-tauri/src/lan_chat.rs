@@ -430,6 +430,6 @@ pub async fn lan_chat_file(app: AppHandle, room: String, id: String, idx: usize,
 }
 
 #[tauri::command]
-pub async fn lan_chat_picture(app: AppHandle, room: String, id: String, idx: usize) -> R<String> {
-    crate::chat::picture(&path_of(&app, &room, &id, idx)?).await
+pub async fn lan_chat_picture(app: AppHandle, room: String, id: String, idx: usize, thumb: Option<bool>) -> R<String> {
+    crate::chat::picture(&path_of(&app, &room, &id, idx)?, thumb == Some(true)).await
 }

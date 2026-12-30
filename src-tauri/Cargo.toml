@@ -1,6 +1,6 @@
 [package]
 name = "popup-messenger"
-version = "0.3.4"
+version = "0.4.0"
 description = "LAN popup messenger"
 edition = "2021"
 
@@ -29,6 +29,8 @@ hkdf = "0.12"
 sha2 = "0.10"
 base64 = "0.22"
 rand = "0.8"
+# Thumbnails of pictures in chats (src-tauri/src/chat.rs).
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 

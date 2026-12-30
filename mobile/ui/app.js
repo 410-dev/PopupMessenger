@@ -16,6 +16,7 @@ window.__pmInsets = (top, bottom, left, right, ime) => {
   r.setProperty('--right', `${right}px`);
   r.setProperty('--bottom', `${ime > 0 ? 0 : bottom}px`);
   r.setProperty('--kb', `${ime}px`);
+  document.documentElement.toggleAttribute('data-kb', ime > 0);
   document.activeElement?.scrollIntoView?.({ block: 'nearest' });
 };
 /** Something was shared to the app, or a notification tapped. */
@@ -72,11 +73,27 @@ let popWaiters = [];
 
 function pushLayer(el, opts = {}) {
   const L = { el, ...opts };
+  const below = under(el);
   layers.push(L);
   $layers.append(el);
+  slideUnder(below, false);
   history.pushState({ depth: layers.length }, '');
   return L;
 }
+/** What a page (not a sheet) slides over: it moves a little too. */
+const under = (el) => (el.classList.contains('modal') ? null : layers[layers.length - 1]?.el || $app);
+function slideUnder(el, back) {
+  if (!el || still.matches) return;
+  const at = ['translateX(0)', 'translateX(-22%)'];
+  el.animate({ transform: back ? at.reverse() : at }, { duration: 260, easing: 'cubic-bezier(.22, .9, .3, 1)' });
+}
+/** A closed layer leaves the way it came. */
+function leave(el) {
+  if (still.matches) return el.remove();
+  el.classList.add('out');
+  setTimeout(() => el.remove(), 240);
+}
+
 /** Closes the top layer (through history, like the back button). */
 function popLayer() {
   return new Promise((resolve) => {
@@ -88,7 +105,8 @@ function popLayer() {
 window.addEventListener('popstate', () => {
   const L = layers.pop();
   if (L) {
-    L.el.remove();
+    slideUnder(under(L.el), true);
+    leave(L.el);
     L.onClose?.();
     layers[layers.length - 1]?.onTop?.();
   }
@@ -319,6 +337,8 @@ function searchBox(key, placeholder) {
     oninput: (e) => { S.search[key] = e.target.value; drawMain(); } }));
 }
 
+let drawnTab = '';
+let drawnBox = '';
 function drawMain() {
   const prev = $app.querySelector('.scroll');
   const kept = prev && prev.dataset.key === S.tab + S.box ? prev.scrollTop : 0;
@@ -327,11 +347,17 @@ function drawMain() {
   const unread = S.inbox.filter((m) => !m.read).length;
   const view = { people: peopleTab, chat: chatTab, notes: notesTab, groups: groupsTab }[S.tab]();
   const scroll = h('div', { class: `scroll${view.fab ? ' fabbed' : ''}`, 'data-key': S.tab + S.box }, view.body);
+  // Another tab comes in from its side; redrawing the same one stays still.
+  const go = TABS.findIndex((t) => t[0] === S.tab) - TABS.findIndex((t) => t[0] === drawnTab);
+  const moved = drawnTab && go ? (go > 0 ? ' from-right' : ' from-left') : drawnBox !== S.box && S.tab === 'notes' ? (S.box === 'out' ? ' from-right' : ' from-left') : '';
+  drawnTab = S.tab;
+  drawnBox = S.box;
+  scroll.className += moved;
   put($app,
     h('div', { class: 'top' }, h('h1', {}, TABS.find((t) => t[0] === S.tab)[2]), view.actions, iconBtn('gear', '설정', openSettings, { px: 22 })),
     connBar(), view.head,
     h('div', { class: 'stage' }, view.sub, scroll, view.fab && h('button', { type: 'button', class: 'fab', 'aria-label': view.fab[1], onclick: view.fab[2] }, ic(view.fab[0], 24))),
-    h('nav', { class: 'tabs' }, TABS.map(([id, icon, label]) => h('button', { type: 'button', class: S.tab === id ? 'on' : '', 'aria-current': S.tab === id ? 'page' : null, onclick: () => { if (S.tab !== id) { S.tab = id; drawMain(); } } },
+    h('nav', { class: 'tabs' }, TABS.map(([id, icon, label]) => h('button', { type: 'button', class: S.tab === id ? `on${moved && go ? ' hop' : ''}` : '', 'aria-current': S.tab === id ? 'page' : null, onclick: () => { if (S.tab !== id) { S.tab = id; drawMain(); } } },
       ic(icon, 22), label, id === 'notes' ? count(unread) : id === 'chat' ? count(Chat.unread()) : null))));
   scroll.scrollTop = kept;
   if (caret >= 0) {
@@ -623,7 +649,7 @@ let bannerTimer = 0;
 function showBanner(p) {
   const b = document.getElementById('banner');
   clearTimeout(bannerTimer);
-  const hide = () => put(b);
+  const hide = () => { const x = b.firstChild; if (!x || still.matches) return put(b); x.classList.add('out'); bannerTimer = setTimeout(() => put(b), 200); };
   put(b, h('div', { role: 'button', tabindex: 0, onclick: () => { hide(); openRoom(p.conn, p.room); } }, avatar(p.from), h('div', { class: 'main' }, h('b', { class: 'cut', style: 'display:block' }, p.title ? `${p.from} · ${p.title}` : p.from), h('div', { class: 'cut mu' }, p.text))));
   bannerTimer = setTimeout(hide, 4500);
 }
@@ -888,6 +914,9 @@ function openSettings() {
         h('div', { class: 'mu small' }, { online: '새 쪽지와 채팅을 바로 알려 줍니다.', dnd: '알림 없이 받고, 다른 사람에게 방해금지로 보입니다.', offline: '접속 중으로 보이지 않습니다. 쪽지와 채팅은 받습니다.' }[s.status]),
         h('label', { class: 'switch' }, h('span', {}, '앱을 쓰는 중에 새 소식 띄우기'), h('input', { type: 'checkbox', checked: s.popup, onchange: (e) => save({ popup: e.target.checked }) }))),
       h('div', { class: 'card' }, h('h2', {}, '사용자를 누르면'), seg([['note', '쪽지 쓰기'], ['chat', '채팅 열기']], s.tap || 'note', (v) => save({ tap: v }))),
+      h('div', { class: 'card' }, h('h2', {}, '화면 테마'), seg(Theme.MODES, Theme.now.mode, (mode) => { Theme.set({ mode }); draw(); }),
+        h('div', { class: 'mu small' }, { system: '휴대폰의 밝은 화면, 어두운 화면 설정을 따릅니다.', light: '항상 밝게 봅니다.', dark: '항상 어둡게 봅니다.', oled: '배경을 완전한 검은색으로 합니다. OLED 화면은 검은 부분의 전기를 쓰지 않습니다.' }[Theme.now.mode]),
+        h('label', { class: 'switch' }, h('span', {}, '차세대 테마 ', h('span', { class: 'tag' }, '실험적'), h('div', { class: 'mu small' }, '더 선명한 색과 떠 있는 유리 느낌의 화면입니다.')), h('input', { type: 'checkbox', checked: Theme.now.next, onchange: (e) => { Theme.set({ next: e.target.checked }); draw(); } }))),
       conns().map(connCard),
       btn('서버 추가', async () => { await closeAllLayers(); S.adding = true; route(); }),
       h('div', { class: 'version' }, `PopupMessenger ${S.version} · ${S.platform}`)));
@@ -924,6 +953,7 @@ function openProfile() {
 
 const ChatHost = {
   touch: true,
+  haptic: () => invoke('haptic'),
   dialog, toast,
   contacts: (conn) => S.contacts.filter((c) => c.conn === conn),
   viewing: (conn, room) => invoke('chat_viewing', { conn, room }),
@@ -1007,4 +1037,5 @@ listen('progress', (e) => { for (const L of layers) L.progress?.(e.payload); });
 
 invoke('foreground', { on: visible() });
 invoke('insets');
+Theme.watch(({ mode, dark }) => invoke('appearance', { mode: mode === 'system' ? mode : dark ? 'dark' : 'light', dark })?.catch?.(() => {}));
 boot().catch((e) => { put($app, h('div', { class: 'pad' }, h('div', { class: 'err' }, errText(e)))); });

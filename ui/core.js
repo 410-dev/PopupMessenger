@@ -21,6 +21,23 @@ function put(el, ...kids) {
   el.replaceChildren(...kids.flat(Infinity).filter((c) => c != null && c !== false && c !== '').map((c) => (c instanceof Node ? c : String(c))));
 }
 
+// ---------- motion
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+/** Animates like something on a spring: past the end, and back. `make(v)` gives the style
+    at v, which goes from 0 to 1 and a little beyond; `bounce` 0 (none) to 1. */
+function spring(el, make, { ms = 460, bounce = 0.5 } = {}) {
+  if (still.matches || !el.animate) return null;
+  const damp = 1 - 0.62 * bounce; // damping ratio
+  const w = 7.2 / damp; // settled (e^-7.2) at the end
+  const wd = w * Math.sqrt(Math.max(1e-6, 1 - damp * damp));
+  const frames = [];
+  for (let i = 0; i <= 30; i++) {
+    const t = i / 30;
+    frames.push(make(i === 30 ? 1 : 1 - Math.exp(-damp * w * t) * (Math.cos(wd * t) + (damp * w / wd) * Math.sin(wd * t))));
+  }
+  return el.animate(frames, { duration: ms, easing: 'linear' });
+}
+
 // Icons (Feather, MIT). Static markup only.
 const ICONS = {
   users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -54,6 +71,7 @@ const ICONS = {
   bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
   invite: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>',
   exit: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+  palette: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
   layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/>',
   device: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
   server: '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>',
