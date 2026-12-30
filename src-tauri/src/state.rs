@@ -70,8 +70,10 @@ pub struct Settings {
     /// Show peers' computer names in the tray and recipient lists.
     pub show_host: bool,
     pub notify: bool,
-    /// A new note opens in a window of its own instead of a notification.
-    pub note_window: bool,
+    /// A new note is a notification of the desktop, like chats, instead of opening in a
+    /// window of its own. (0.3.3 had the opposite, `note_window`, saved as off everywhere
+    /// without anyone choosing it: hence another name.)
+    pub note_notify: bool,
     pub autostart: bool,
     pub max_files: u32,
     pub max_file_gb: f64,
@@ -139,7 +141,7 @@ impl Default for Settings {
             name_custom: false,
             show_host: false,
             notify: true,
-            note_window: false,
+            note_notify: false,
             autostart: true,
             max_files: 10,
             max_file_gb: 10.0,

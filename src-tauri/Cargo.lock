@@ -2798,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "popup-messenger"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -2808,6 +2808,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "gethostname",
+ "gtk",
  "hkdf",
  "if-addrs",
  "objc2",
@@ -2828,8 +2829,10 @@ dependencies = [
  "tokio-tungstenite",
  "webpki-roots",
  "webview2-com",
+ "windows 0.62.2",
  "windows-core 0.62.2",
  "winreg 0.55.0",
+ "zbus",
  "zip",
 ]
 
