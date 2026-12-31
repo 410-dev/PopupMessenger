@@ -36,6 +36,12 @@
 			</array>
 		</dict>
 	</array>
+	<!-- Export compliance, as the owner answered it (2027-01-01): no cryptography of our own,
+	     published algorithms (X25519, XChaCha20-Poly1305, XSalsa20-Poly1305, TLS), not
+	     distributed in France. Apple asks for no documents then. To be answered again if
+	     any of that changes. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<!-- Push: needs the push entitlement (gen/apple/project.yml). -->
 	<key>PMPushEnabled</key>
 	<true/>
