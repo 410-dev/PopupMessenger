@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.0</string>
+	<string>0.4.3</string>
 	<key>CFBundleVersion</key>
-	<string>0.2.0</string>
+	<string>0.4.3</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>
@@ -40,5 +40,44 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>File</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.popupmessenger.mobile</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>popupmessenger</string>
+			</array>
+		</dict>
+	</array>
+	<key>PMPushEnabled</key>
+	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>쪽지에 사진이나 동영상을 찍어 첨부합니다.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>쪽지에 사진이나 동영상을 첨부합니다.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>쪽지에 첨부할 동영상의 소리를 녹음합니다.</string>
 </dict>
 </plist>

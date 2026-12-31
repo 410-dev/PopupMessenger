@@ -113,6 +113,8 @@ npm run ios:build
 
 앱 ID 두 개(`com.popupmessenger.mobile`, `com.popupmessenger.mobile.share`)에 App Group `group.com.popupmessenger.mobile`이 필요합니다. 팀을 바꿀 때는 `gen/apple/project.yml`의 `DEVELOPMENT_TEAM` 두 곳을 고칩니다.
 
+TestFlight: `./testflight.sh release`가 지금 소스로 빌드해 올립니다. TestFlight 빌드는 90일 뒤 열리지 않으므로, `./testflight.sh install`을 해 둔 Mac이 매일 확인해서 마지막에 올린 빌드가 60일이 되면 빌드 번호만 바꿔 다시 올립니다. 상태는 `./testflight.sh status`. 파일로 설치하는 Ad Hoc은 `./build-ios-mac.sh release-testing`.
+
 ### 아이콘
 
 원본은 `../brand/icon-full.svg`(108×108, 배경을 꽉 채우고 그림은 가운데 66 안쪽)이고 `src-tauri/icons/icon.svg`는 그 사본입니다. `npm run icons`로 각 플랫폼 아이콘을 다시 만듭니다. 다만 Android 적응형 아이콘은 직접 만든 벡터(`gen/android/app/src/main/res/drawable/ic_pm_background.xml`, `ic_pm_foreground.xml`, `ic_pm_monochrome.xml`)를 쓰는데, `tauri icon`이 `mipmap-anydpi-v26/ic_launcher*.xml`을 덮어쓰므로 실행한 뒤 이 두 파일을 git에서 되돌리세요.
