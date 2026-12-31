@@ -62,6 +62,8 @@ targets:
     entitlements:
       path: popup-messenger-mobile_iOS/popup-messenger-mobile_iOS.entitlements
       properties:
+        # Signed for TestFlight, Xcode makes it "production".
+        aps-environment: development
         com.apple.security.application-groups: [group.com.popupmessenger.mobile]
     scheme:
       environmentVariables:

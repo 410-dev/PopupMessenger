@@ -36,9 +36,9 @@
 			</array>
 		</dict>
 	</array>
-	<!-- Push: true once signed with a developer account and the push entitlement. -->
+	<!-- Push: needs the push entitlement (gen/apple/project.yml). -->
 	<key>PMPushEnabled</key>
-	<false/>
+	<true/>
 	<!-- The attachment picker offers the camera and the photo library. -->
 	<key>NSCameraUsageDescription</key>
 	<string>쪽지에 사진이나 동영상을 찍어 첨부합니다.</string>

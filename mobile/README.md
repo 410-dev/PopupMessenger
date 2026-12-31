@@ -33,9 +33,7 @@ Tauri 2로 만든 Android/iOS 네이티브 앱입니다. 데스크톱 앱과 같
 
 **iOS (APNs)**
 
-1. Apple Developer 계정에서 앱 ID에 Push Notifications를 켜고, APNs 인증 키(.p8)를 만듭니다.
-2. `gen/apple/popup-messenger-mobile_iOS/popup-messenger-mobile_iOS.entitlements`에 `aps-environment`(`development` 또는 `production`)를 넣고, `Info.ios.plist`의 `PMPushEnabled`를 `true`로 바꿔 서명해 빌드합니다.
-3. 릴레이 서버에 `PUSH_APNS_KEY`, `PUSH_APNS_KEY_ID`, `PUSH_APNS_TEAM_ID`를 지정합니다. 개발용 빌드면 `PUSH_APNS_SANDBOX=1`.
+앱에는 켜져 있습니다(`gen/apple/project.yml`의 `aps-environment`, `Info.ios.plist`의 `PMPushEnabled`). Apple Developer 계정에서 APNs 인증 키(.p8, Sandbox & Production)를 만들어 릴레이 서버에 `PUSH_APNS_KEY`, `PUSH_APNS_KEY_ID`, `PUSH_APNS_TEAM_ID`를 지정합니다. TestFlight와 Ad Hoc 앱은 production을 씁니다. Xcode로 바로 설치한 개발용 앱이면 `PUSH_APNS_SANDBOX=1`.
 
 채팅 알림에는 보낸 사람 이름과 메시지 앞부분이 나옵니다. 이 내용은 Google과 Apple을 거칩니다. 종단간 암호화 Tenancy의 채팅과 쪽지 알림에는 보낸 사람 이름만 나오고 내용은 전달되지 않습니다. 릴레이 서버도 0.4.2와 함께 나온 버전이어야 합니다.
 
