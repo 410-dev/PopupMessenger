@@ -46,16 +46,26 @@ jobs:
             notify.log
           if-no-files-found: error
   linux:
-    # The oldest supported system: an AppImage runs on this glibc and newer.
-    runs-on: ubuntu-22.04
+    # An AppImage runs on the glibc it was built with and newer, and brings that system's
+    # WebKitGTK. 22.04 stays at 2.50, which is slow and stalls (with NVIDIA above all), so
+    # that build is only for systems too old for the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux, fuse: libfuse2t64 }
+          - { os: ubuntu-22.04, name: linux-ubuntu22.04, fuse: libfuse2 }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: src-tauri }
-      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libfuse2 xvfb imagemagick fonts-noto-cjk dbus-x11
+        with: { workspaces: src-tauri, key: "${{ matrix.os }}" }
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev ${{ matrix.fuse }} xvfb imagemagick fonts-noto-cjk dbus-x11
       - run: npm ci
+      - run: cargo test
+        working-directory: src-tauri
       - run: src-tauri/build-linux.sh
       - name: Install the package, start it and look at the screen
         run: |
@@ -63,7 +73,7 @@ jobs:
           POPUPMESSENGER_PROFILE=smoke xvfb-run -s "-screen 0 1200x800x24" dbus-run-session bash -c 'popup-messenger & sleep 15; import -window root smoke-linux.png; pgrep -f PopupMessenger'
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: ${{ matrix.name }}
           path: |
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/deb/*.deb
