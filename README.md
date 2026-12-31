@@ -42,7 +42,7 @@ src-tauri/build-linux.sh --bundles appimage  # AppImage만
 
 AppImage는 빌드한 시스템의 WebKitGTK를 담고, 그 시스템의 glibc보다 오래된 곳에서는 실행되지 않습니다. CI는 Ubuntu 24.04 이상용(`linux`)과 22.04용(`linux-ubuntu22.04`)을 따로 만듭니다. 22.04의 WebKitGTK 2.50은 화면이 느리고 가끔 멈추므로(NVIDIA에서 특히) 24.04 이상에서는 첫 번째 것을 쓰세요.
 
-NVIDIA 드라이버에서는 WebKitGTK가 그린 화면을 메모리로 복사해 표시합니다. 설정 > 알림과 실행 > "GPU 직접 표시"를 켜면 복사 없이 표시합니다(`src-tauri/src/gpu.rs`, 다시 시작해야 적용). 켠 뒤 첫 실행이 5초를 못 넘기면 다음 실행 때 저절로 꺼집니다.
+NVIDIA 드라이버에서는 WebKitGTK가 그린 화면을 메모리로 복사해 표시합니다. 설정 > 알림과 실행 > "GPU 직접 표시"를 켜면 복사 없이 표시합니다(`src-tauri/src/gpu.rs`, 다시 시작해야 적용). 켠 뒤 첫 실행이 5초를 못 넘기면 다음 실행 때 저절로 꺼집니다. 이 옵션과 상관없이 NVIDIA에서는 화면 조각을 CPU로 그리고 합성만 GPU로 합니다. GPU로 그리면 WebKitGTK가 파일 핸들을 흘려 곧 멈춥니다.
 
 결과: `src-tauri/target/release/bundle/appimage/PopupMessenger_<버전>_amd64.AppImage`, `…/bundle/deb/popup-messenger_<버전>_amd64.deb`. 빌드용 패키지 목록은 스크립트 맨 위에 있습니다.
 

@@ -6,6 +6,11 @@
 //! a Wayland protocol error. All of it is environment variables read once, so a change
 //! takes a restart.
 //!
+//! Whatever the setting, with this driver WebKit draws the pieces of a page on the CPU and
+//! only puts them together (blur, scrolling, movement) on the GPU: drawn there, every piece
+//! leaves a `sync_file` open (seen with WebKitGTK 2.52.6 and driver 580), and at the limit
+//! of 1024 open files, after seconds of use, the window freezes.
+//!
 //! Should the app not survive its first start that way, the next one turns it off: the file
 //! `gpu-trial` says "new" when the setting was just turned on, "started" from then until a
 //! window has been up for a while.
@@ -16,6 +21,8 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 const VARS: [(&str, &str); 2] = [("WEBKIT_FORCE_DMABUF_RENDERER", "1"), ("__NV_DISABLE_EXPLICIT_SYNC", "1")];
+/// Set to anything by the user, it stays as it is.
+const CPU_PAINT: &str = "WEBKIT_SKIA_ENABLE_CPU_RENDERING";
 /// Set together with VARS: ours to take back after a restart, which inherits them.
 const MINE: &str = "POPUPMESSENGER_GPU_DIRECT";
 const RESTARTED: &str = "POPUPMESSENGER_RESTARTED";
@@ -56,7 +63,13 @@ pub fn init(dir: Option<PathBuf>) {
         std::env::remove_var(MINE);
         VARS.iter().for_each(|(k, _)| std::env::remove_var(k));
     }
-    let Some(dir) = dir.filter(|_| available()) else { return };
+    if !available() {
+        return;
+    }
+    if std::env::var_os(CPU_PAINT).is_none() {
+        std::env::set_var(CPU_PAINT, "1");
+    }
+    let Some(dir) = dir else { return };
     let mut s: Settings = AppState::load_settings(&dir);
     if !s.gpu_direct {
         return;
