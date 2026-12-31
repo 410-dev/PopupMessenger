@@ -85,6 +85,12 @@ const CASES = [
     await p.waitForTimeout(300);
   }],
   ...['모양', '알림과 실행', '파일', '네트워크', '릴레이 서버'].map((t, i) => [`settings-${i + 1}`, { v: 'settings' }, [[720, 600]], click(`[title="${t}"]`), { keys: true }]),
+  ['settings-gpu', { v: 'settings' }, [[720, 600], [420, 420]], async (p) => {
+    await p.click('[title="알림과 실행"]'); await p.click('text=GPU 직접 표시'); await p.click('.dialog .primary'); await p.waitForTimeout(250);
+    const calls = await p.evaluate(() => window.__calls);
+    if (!calls.some((c) => c[0] === 'save_settings' && c[1].s.gpu_direct) || !calls.some((c) => c[0] === 'restart')) throw new Error('not saved or not restarted');
+    await p.locator('.warn >> visible=true').last().scrollIntoViewIfNeeded();
+  }, { os: 'linux', gpu: true, settings: { gpu_direct: false } }],
   ['setup-1', { v: 'relaysetup' }, [[480, 600]]],
   ['setup-2', { v: 'relaysetup' }, [[480, 600]], (p) => step(p, 1), { selfsigned: true }],
   ['setup-3', { v: 'relaysetup' }, [[480, 600]], (p) => step(p, 2)],

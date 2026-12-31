@@ -1,6 +1,6 @@
 [package]
 name = "popup-messenger"
-version = "0.4.2"
+version = "0.4.3"
 description = "LAN popup messenger"
 edition = "2021"
 

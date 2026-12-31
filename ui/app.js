@@ -860,6 +860,19 @@ async function settings() {
     nameWarn.textContent = taken ? `같은 네트워크에 '${name.value.trim()}' 사용자가 이미 있습니다.` : '';
   });
   name.addEventListener('change', () => last.then(() => { drawFace(); nameWarn.hidden = true; }));
+  // Linux with NVIDIA (src-tauri/src/gpu.rs): applied when the app starts.
+  const gpuNote = h('div', { class: 'warn form', style: 'gap:8px' }, '앱을 다시 시작하면 적용됩니다.', h('button', { type: 'button', class: 'self0', onclick: () => invoke('restart') }, '지금 다시 시작'));
+  const drawGpu = () => { gpuNote.hidden = !me.gpu?.choice || s.gpu_direct === me.gpu.active; };
+  const gpuCard = () => {
+    const i = h('input', { type: 'checkbox', role: 'switch', checked: s.gpu_direct, onchange: async () => {
+      await save({ gpu_direct: i.checked });
+      i.checked = s.gpu_direct;
+      drawGpu();
+      if (!gpuNote.hidden && await ask('앱 다시 시작', 'GPU 설정은 앱을 다시 시작해야 적용됩니다. 쓰던 쪽지와 보내는 중인 파일은 사라집니다.', '다시 시작', false)) invoke('restart');
+    } });
+    drawGpu();
+    return card('화면 가속', line('GPU 직접 표시 (NVIDIA)', '그린 화면을 메모리로 복사하지 않고 바로 표시해 CPU를 덜 씁니다. 켠 뒤 앱이 바로 꺼지면 다음 실행 때 자동으로 해제됩니다', i), gpuNote);
+  };
   const dir = typed('download_dir', h('input', { spellcheck: false }));
   const relayBox = h('div', { class: 'form' });
   drawRelay(relayBox);
@@ -882,7 +895,8 @@ async function settings() {
         me.os !== 'linux' && h('button', { type: 'button', class: 'self0', onclick: () => invoke('open_notification_settings').catch((x) => toast(errText(x))) }, `${me.os === 'macos' ? 'macOS' : 'Windows'} 알림 설정 열기`)),
       card('쪽지가 오면', option('쪽지가 오면', 'note_notify', [[false, '창 바로 띄우기', '화면 가운데, 다른 창 위에 열립니다.'], [true, '알림으로 알리기', '알림을 누르면 쪽지가 열립니다.']])),
       card('실행', toggle('autostart', '로그인할 때 자동 실행', '창을 열지 않고 트레이에서 기다립니다')),
-      card('메모리', option('메모리', 'perf_mode', [[false, '효율 모드', '창을 닫으면 메모리를 바로 돌려줍니다.'], [true, '성능 모드', '창 하나를 미리 준비해 바로 엽니다. 메모리를 더 씁니다.']]))]],
+      card('메모리', option('메모리', 'perf_mode', [[false, '효율 모드', '창을 닫으면 메모리를 바로 돌려줍니다.'], [true, '성능 모드', '창 하나를 미리 준비해 바로 엽니다. 메모리를 더 씁니다.']])),
+      me.gpu?.choice && gpuCard()]],
     ['folder', '파일', () => [
       card('받은 파일', field('저장 위치', h('div', { class: 'inline' }, dir, h('button', { type: 'button', onclick: async () => { const d = await invoke('pick_dir'); if (d) { await save({ download_dir: d }); dir.value = s.download_dir; } } }, '바꾸기'))),
         toggle('split_folders', '쪽지마다 폴더를 따로 만들기', '보낸 사람과 날짜로 이름을 붙입니다')),
@@ -1124,6 +1138,7 @@ const views = { main, room: roomView, popup, sent, compose, pick, recv, settings
 // never flashes blank. Showing an already visible window is a no-op.
 async function boot(v) {
   V = v;
+  setTimeout(() => invoke('gpu_works'), 5000);
   $app.className = 'pop';
   try { await (views[v.v] || main)(); } finally { if (v.v !== 'toast') win.show().then(() => win.setFocus()).catch(() => {}); }
 }

@@ -88,6 +88,8 @@ pub struct Settings {
     /// Performance mode keeps one pre-rendered hidden window so new windows appear
     /// instantly; efficiency mode (default) creates every window from scratch.
     pub perf_mode: bool,
+    /// Linux with NVIDIA: pictures go to the screen without a copy (gpu.rs).
+    pub gpu_direct: bool,
     /// Presence shown to others; chosen from the tray menu.
     pub status: Status,
     /// Reset `status` to online on every start.
@@ -151,6 +153,7 @@ impl Default for Settings {
             context_menu: true,
             signature: String::new(),
             perf_mode: false,
+            gpu_direct: false,
             status: Status::Online,
             auto_online: true,
             split_folders: true,

@@ -3,6 +3,7 @@
 mod chat;
 mod chat_host;
 mod e2ee;
+mod gpu;
 mod lan_chat;
 mod net;
 mod notify;
@@ -25,7 +26,8 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 #[tauri::command]
 fn me(st: State<AppState>) -> Value {
-    json!({ "meta": st.my_meta(), "port": st.port, "os": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION") })
+    json!({ "meta": st.my_meta(), "port": st.port, "os": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
+            "gpu": { "choice": gpu::available(), "active": gpu::active() } })
 }
 
 #[tauri::command]
@@ -50,6 +52,7 @@ async fn save_settings(app: AppHandle, s: Settings) -> Result<(), String> {
     let st = app.state::<AppState>();
     let name = s.name.trim().to_string();
     let renamed = !name.is_empty() && name != st.settings.lock().unwrap().name;
+    let (gpu_was, s_gpu) = (st.settings.lock().unwrap().gpu_direct, s.gpu_direct);
     if renamed && st.name_in_use(&name) {
         return Err(format!("같은 네트워크에 '{name}' 사용자가 이미 있습니다. 다른 이름을 써 주세요."));
     }
@@ -75,6 +78,9 @@ async fn save_settings(app: AppHandle, s: Settings) -> Result<(), String> {
         std::fs::create_dir_all(&cur.download_dir).map_err(|e| format!("다운로드 폴더: {e}"))?;
     }
     st.save_settings();
+    if gpu_was != s_gpu {
+        gpu::changed(&st.dir, s_gpu);
+    }
     if st.settings.lock().unwrap().perf_mode {
         ui::warm(&app);
     } else {
@@ -538,6 +544,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
 
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    gpu::init(gpu::data_dir(&context.config().identifier));
+    let restarted = gpu::restarted();
+
     let mut builder = tauri::Builder::default();
     if profile().is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
@@ -558,6 +569,8 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             me,
+            gpu::gpu_works,
+            gpu::restart,
             peers,
             get_settings,
             name_taken,
@@ -680,16 +693,16 @@ fn main() {
             net::start(h.clone(), tcp, udp);
             relay::rebuild_peers(&h);
             relay::start(h.clone());
-            let files = shell::files_from_args(&args, &cwd);
+            let files = if restarted { vec![] } else { shell::files_from_args(&args, &cwd) };
             // Started at login, it waits in the tray; started by hand, it opens.
-            if files.is_empty() && !args.iter().any(|a| a == "--autostart") {
+            if files.is_empty() && (restarted || !args.iter().any(|a| a == "--autostart")) {
                 ui::open_main(&h, "", Value::Null);
             }
             shell::queue_files(&h, files);
             ui::warm(&h);
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to start PopupMessenger")
         .run(|_app, e| match e {
             // Closing the last window leaves the app in the tray.
