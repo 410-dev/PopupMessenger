@@ -12,6 +12,7 @@ settingGroups:
     base:
       PRODUCT_NAME: PopupMessenger
       PRODUCT_BUNDLE_IDENTIFIER: com.popupmessenger.mobile
+      DEVELOPMENT_TEAM: 79KAJRXRUR
 targetTemplates:
   app:
     type: application
@@ -60,6 +61,8 @@ targets:
         CFBundleVersion: "0.2.0"
     entitlements:
       path: popup-messenger-mobile_iOS/popup-messenger-mobile_iOS.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.popupmessenger.mobile]
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
@@ -75,6 +78,7 @@ targets:
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
       groups: [app]
     dependencies:
+      - target: ShareExtension
       - framework: libapp.a
         embed: false
       - sdk: CoreGraphics.framework
@@ -92,3 +96,46 @@ targets:
         outputFiles:
           - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
           - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a
+  # PopupMessenger on the share sheet of other apps.
+  ShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: PopupMessenger
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 10
+              NSExtensionActivationSupportsImageWithMaxCount: 100
+              NSExtensionActivationSupportsMovieWithMaxCount: 100
+              NSExtensionActivationSupportsFileWithMaxCount: 100
+    entitlements:
+      path: ShareExtension/ShareExtension.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.popupmessenger.mobile]
+    settings:
+      base:
+        PRODUCT_NAME: ShareExtension
+        PRODUCT_BUNDLE_IDENTIFIER: com.popupmessenger.mobile.share
+        DEVELOPMENT_TEAM: 79KAJRXRUR
+        ARCHS: [arm64]
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: true
+        ENABLE_USER_SCRIPT_SANDBOXING: false
+    postBuildScripts:
+      # Tauri writes the version into the app's Info.plist only, and Apple wants the same here.
+      - name: Version of the app
+        basedOnDependencyAnalysis: false
+        script: |
+          for k in CFBundleShortVersionString CFBundleVersion; do
+            v=$(/usr/libexec/PlistBuddy -c "Print :$k" "$SRCROOT/popup-messenger-mobile_iOS/Info.plist")
+            /usr/libexec/PlistBuddy -c "Set :$k $v" "$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+          done

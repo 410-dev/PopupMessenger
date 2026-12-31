@@ -28,6 +28,10 @@ class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate, UNUserNotif
     webview.scrollView.contentInsetAdjustmentBehavior = .never
     page = webview
     DispatchQueue.main.async { self.hookAppDelegate() }
+    // Shared while the app could not be opened from there.
+    NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+      if self?.waiting().isEmpty == false { self?.tellPage() }
+    }
   }
 
   // MARK: opened by another app, push
@@ -64,6 +68,8 @@ class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate, UNUserNotif
       let urls = contexts.compactMap { ($0 as? UIOpenURLContext)?.url }
       if !urls.isEmpty && urls.allSatisfy({ $0.isFileURL }) {
         urls.forEach { self?.copyIn($0) }
+      } else if urls.contains(where: { $0.scheme == "popupmessenger" }) {
+        self?.tellPage()
       } else if let original = original {
         typealias Open = @convention(c) (AnyObject, Selector, UIScene, NSSet) -> Void
         unsafeBitCast(original, to: Open.self)(me, sel, scene, contexts)
@@ -94,13 +100,50 @@ class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate, UNUserNotif
     }
   }
 
+  /// What the share extension left (gen/apple/ShareExtension), the oldest first.
+  private func waiting() -> [URL] {
+    guard let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.popupmessenger.mobile") else { return [] }
+    let key = URLResourceKey.creationDateKey
+    let all = (try? FileManager.default.contentsOfDirectory(at: shared.appendingPathComponent("share"), includingPropertiesForKeys: [key], options: .skipsHiddenFiles)) ?? []
+    let made = { (u: URL) in (try? u.resourceValues(forKeys: [key]))?.creationDate ?? .distantPast }
+    return all.sorted { made($0) < made($1) }
+  }
+
+  /// Moves it here: (files, text, files that could not be read).
+  private func takeShared() -> ([String], String, Int) {
+    let fm = FileManager.default
+    var files: [String] = [], texts: [String] = [], failed = 0
+    for dir in waiting() {
+      let info = (try? Data(contentsOf: dir.appendingPathComponent("info.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+      if let t = info?["text"] as? String, !t.isEmpty { texts.append(t) }
+      failed += info?["failed"] as? Int ?? 0
+      let to = fm.temporaryDirectory.appendingPathComponent("incoming/" + UUID().uuidString)
+      do {
+        try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.moveItem(at: dir, to: to)
+      } catch {
+        NSLog("PopupMessenger: cannot take what was shared: \(error)")
+        failed += 1
+        try? fm.removeItem(at: dir)
+        continue
+      }
+      let folders = ((try? fm.contentsOfDirectory(atPath: to.path)) ?? []).compactMap(Int.init).sorted()
+      for n in folders {
+        let d = to.appendingPathComponent(String(n))
+        files += ((try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)) ?? []).map(\.path)
+      }
+    }
+    return (files, texts.joined(separator: "\n"), failed)
+  }
+
   private func tellPage() {
     page?.evaluateJavaScript("window.__pmLaunch && window.__pmLaunch()", completionHandler: nil)
   }
 
   @objc public func takeLaunch(_ invoke: Invoke) throws {
     DispatchQueue.main.async {
-      var out: JsonObject = ["files": self.sharedFiles, "text": ""]
+      let (files, text, failed) = self.takeShared()
+      var out: JsonObject = ["files": self.sharedFiles + files, "text": text, "failed": failed]
       if let t = self.tapped { out["open"] = t }
       self.sharedFiles = []
       self.tapped = nil

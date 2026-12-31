@@ -24,6 +24,18 @@
 			</array>
 		</dict>
 	</array>
+	<!-- The share extension opens the app with popupmessenger://share. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.popupmessenger.mobile</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>popupmessenger</string>
+			</array>
+		</dict>
+	</array>
 	<!-- Push: true once signed with a developer account and the push entitlement. -->
 	<key>PMPushEnabled</key>
 	<false/>

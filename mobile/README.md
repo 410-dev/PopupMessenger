@@ -14,7 +14,7 @@ Tauri 2로 만든 Android/iOS 네이티브 앱입니다. 데스크톱 앱과 같
 | 채팅 | 데스크톱과 같은 채팅방입니다(`../src-tauri/src/chat.rs`, `../ui/chat.js`를 함께 씀). 메시지를 옆으로 밀면 답장, 길게 누르면 답장·복사·삭제. 상대는 화면 위 가운데에 크게 보이고, 상대가 입력하는 동안 입력 버블이 보입니다. 그림(PNG, JPEG, GIF, WebP, iOS는 HEIC도)은 30MB까지 미리 보여 줍니다 |
 | 테마 | 설정 > 화면 테마: 시스템(휴대폰이 어두운 화면이면 OLED 블랙), 밝게, 어둡게, OLED 블랙(완전한 검은색). 이 휴대폰에만 저장됩니다. 예전 모양은 `../ui/theme.js`의 `NEXT`로만 되돌릴 수 있습니다 |
 | 첫 화면 | 설정 > 첫 화면: 앱을 새로 열면 보이는 탭(사용자, 채팅, 쪽지, 그룹) |
-| 공유시트 | 다른 앱에서 파일이나 글을 PopupMessenger로 공유하면 보낼 곳(쪽지, 채팅방)을 고릅니다. iOS는 공유시트의 "PopupMessenger에서 열기"로 파일을 받습니다. 공유 확장(App Extension)이 아니라서 사진 앱처럼 이 항목을 보여 주지 않는 앱이 있습니다. 확장은 App Group이 필요해 개발자 계정이 있어야 합니다 |
+| 공유시트 | 다른 앱에서 파일이나 글을 PopupMessenger로 공유하면 보낼 곳(쪽지, 채팅방)을 고릅니다. iOS는 공유 확장(`gen/apple/ShareExtension`)이 내용을 App Group 폴더에 넣고 앱을 엽니다. 앱을 바로 열 수 없으면 다음에 앱을 열 때 이어집니다 |
 | 로그인 | 비밀번호, 기기 연결 코드, 또는 SSO(브라우저에서 로그인하고 같은 코드인지 확인) |
 | 다른 조직 | 연락처에 없는 다른 Tenancy 사람이 보낸 쪽지는 이름과 주소로 보여 주고, 답장은 그 주소로 갑니다 |
 | 받은 쪽지 | 화면에 있을 때 오면 팝업 + 진동(설정에서 끄거나 방해금지면 쪽지함에만). 답장은 보낸 사람 계정으로, "전체 답장"은 공개된 그룹원 전체에게 |
@@ -51,7 +51,8 @@ mobile/
     src/relay.rs       릴레이 클라이언트 (화면에 있을 때만 연결)
     src/store.rs       설정·쪽지 저장
     gen/android/       Android 프로젝트 (tauri android init으로 생성, 커밋함)
-    gen/apple/         Xcode 프로젝트 (tauri ios init으로 생성, 커밋함)
+    gen/apple/         Xcode 프로젝트 (tauri ios init으로 생성, 커밋함). project.yml을 고치면 그 폴더에서 `xcodegen generate`
+      ShareExtension/  공유 시트의 PopupMessenger
     Info.ios.plist     iOS Info.plist에 합쳐지는 항목 (파일 앱 공유, 카메라·사진 권한 문구)
   plugin/              네이티브 플러그인 tauri-plugin-pm-native
     android/           Kotlin: FileProvider로 열기·공유, MediaStore로 저장, 시스템 바·키보드 크기 전달
@@ -111,6 +112,8 @@ npm run ios:build
 ```
 
 기기용은 서명이 필요합니다. Xcode > Settings > Accounts에 Apple ID를 추가하고, 프로젝트에 들어 있는 팀(`DEVELOPMENT_TEAM`)이 내 팀이 아니면 `APPLE_DEVELOPMENT_TEAM=<팀 ID>`를 붙여 빌드하거나 Xcode의 Signing & Capabilities에서 바꾸세요.
+
+앱 ID 두 개(`com.popupmessenger.mobile`, `com.popupmessenger.mobile.share`)에 App Group `group.com.popupmessenger.mobile`이 필요합니다. 팀을 바꿀 때는 `gen/apple/project.yml`의 `DEVELOPMENT_TEAM` 두 곳을 고칩니다.
 
 ### 아이콘
 
