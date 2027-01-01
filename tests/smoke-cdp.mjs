@@ -2,8 +2,13 @@
 // port, and saves a picture.  node tests/smoke-cdp.mjs <port> <file.png>
 import fs from 'node:fs';
 const [, , port, file] = process.argv;
-const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-const page = pages.find((p) => p.type === 'page');
+// A busy machine takes its time to show the first window.
+let page;
+for (let i = 0; !page; i++) {
+  try { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((p) => p.type === 'page'); } catch (e) { if (i === 60) throw e; }
+  if (!page) await new Promise((ok) => setTimeout(ok, 1000));
+}
+await new Promise((ok) => setTimeout(ok, 3000));
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
 let n = 0;

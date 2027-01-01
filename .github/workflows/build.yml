@@ -30,9 +30,10 @@ jobs:
         env: { POPUPMESSENGER_PROFILE: smoke, POPUPMESSENGER_CDP_PORT: "9222" }
         run: |
           Start-Process src-tauri/target/release/popup-messenger.exe
-          Start-Sleep 20
           node tests/smoke-cdp.mjs 9222 smoke-windows.png
-          if ($LASTEXITCODE) { exit 1 }
+          $bad = $LASTEXITCODE
+          Get-Process popup-messenger, msedgewebview2 -ErrorAction SilentlyContinue | Format-Table Name, Id, StartTime
+          if ($bad) { Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2 } -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List; exit 1 }
           Stop-Process -Name popup-messenger
           ./tests/smoke-toast.ps1 src-tauri/target/release/popup-messenger.exe smoke-toast
       - uses: actions/upload-artifact@v4

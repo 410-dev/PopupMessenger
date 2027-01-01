@@ -131,6 +131,17 @@ def say(a, conn, room, text, files=()):
     return a.js(f"const id=newId(); await invoke('chat_send',{{msg:{{conn:'{conn}',room:'{room}',id,text:{json.dumps(text)},files:{json.dumps([str(f) for f in files])},reply:null}}}}); return id", 90)
 
 
+def link(a, ca, b, cb, room, text, shown):
+    """Sends a link until its preview arrives: the site may be slow or refuse once."""
+    for n in range(4):
+        say(a, ca, room, f'{text} https://github.com/410-dev/PopupMessenger?n={n}')
+        try:
+            return b.until(shown, 30, 'a preview')
+        except Exception:
+            if n == 3:
+                raise
+
+
 def texts(b, conn, room):
     return b.js(f"return (await invoke('chat_open',{{conn:'{conn}',room:'{room}'}})).msgs.map(m=>m.text)")
 
@@ -240,8 +251,7 @@ def e2e(exe, relay_exe, mode='tls'):
     d = b.js(f"return await invoke('chat_save_all',{{conn:'{cb}',room:'{room}',id:'{m['id']}',idxs:[0,1,2,3,4]}})")
     got = sorted(hashlib.sha256(p.read_bytes()).hexdigest() for p in pathlib.Path(d).iterdir())
     check(got == sorted(hashlib.sha256(p.read_bytes()).hexdigest() for p in pics), 'saved as they were', got)
-    say(a, ca, room, '보세요 https://github.com/410-dev/PopupMessenger')
-    b.until("const c=document.querySelector('.lcard'); return c && c.nextElementSibling?.textContent.includes('보세요')", 40, 'a preview above the message'); check(True, 'the preview of a link comes after it')
+    link(a, ca, b, cb, room, '보세요', "const c=document.querySelector('.lcard'); return c && c.nextElementSibling?.textContent.includes('보세요')"); check(True, 'the preview of a link comes after it')
     a.js(f"main.go('chat',{{conn:'{ca}',room:'{room}'}}); return 1"); time.sleep(1)
     a.js("const c=document.createElement('canvas'); c.width=c.height=80; c.getContext('2d').fillRect(0,0,40,40); const b=await new Promise(r=>c.toBlob(r)); const e=new Event('paste',{bubbles:true,cancelable:true}); Object.defineProperty(e,'clipboardData',{value:{files:[new File([b],'image.png',{type:'image/png'})],getData:()=>''}}); document.querySelector('.write textarea').dispatchEvent(e); return 1")
     a.until("return document.querySelector('.fchip img')?.naturalWidth===80", 15); a.js("document.querySelector('.round.go').click(); return 1")
@@ -283,8 +293,7 @@ def compat(exe, relay_exe, *old):
         # Both at once: each has what it can.
         na, nb = a.join(new, f'ann{o.port}'), b.join(new, f'bob{o.port}')
         room = meet(a, na, b, nb)
-        say(a, na, room, '새 서버에서 https://github.com/410-dev/PopupMessenger')
-        b.until(f"return (await invoke('chat_open',{{conn:'{nb}',room:'{room}'}})).msgs.some(m=>m.preview)", 40, 'a preview on the new server'); check(True, 'next to it, the new server has its new features')
+        link(a, na, b, nb, room, '새 서버에서', f"return (await invoke('chat_open',{{conn:'{nb}',room:'{room}'}})).msgs.some(m=>m.preview)"); check(True, 'next to it, the new server has its new features')
         st = a.js("return (await invoke('relay_info')).conns.map(c=>c.state)"); check(st == ['online', 'online'], 'both stay connected', st)
         for x in (a, b):
             x.p.kill(); x.p.wait()
@@ -352,17 +361,24 @@ def version(exe, release):
         return ''
 
 
+def pids(exe):
+    """Processes started as this program, not ones that only mention it (like this one)."""
+    out = subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True, errors='replace').stdout
+    return [int(l.split(None, 1)[0]) for l in out.splitlines() if len(l.split(None, 1)) == 2 and l.split(None, 1)[1].startswith(str(exe))]
+
+
 def running(exe):
     if WIN:
         return 'popup-messenger.exe' in subprocess.run(['tasklist', '/FI', 'IMAGENAME eq popup-messenger.exe'], capture_output=True, text=True).stdout
-    return subprocess.run(['pgrep', '-f', str(exe)], capture_output=True).returncode == 0
+    return bool(pids(exe))
 
 
 def stop(exe):
     if WIN:
         subprocess.run(['taskkill', '/F', '/IM', 'popup-messenger.exe'], capture_output=True)
     else:
-        subprocess.run(['pkill', '-f', str(exe)], capture_output=True)
+        for p in pids(exe):
+            os.kill(p, 9)
 
 
 if __name__ == '__main__':
