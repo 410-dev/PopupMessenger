@@ -1091,6 +1091,8 @@ pub async fn chat_send(app: AppHandle, msg: Outgoing) -> R<()> {
     if msg.text.trim().is_empty() && msg.files.is_empty() {
         return Err("내용을 입력하세요".into());
     }
+    #[allow(clippy::let_unit_value)] // on phones
+    let _busy = host::busy();
     let files = host::gather(&app, &msg.id, &msg.files).await?;
     let r = send(&app, &msg, &files.list).await;
     files.done(&app, r.is_ok());
@@ -1252,6 +1254,8 @@ async fn fetch(app: &AppHandle, conn: &str, room: &str, id: &str, idx: usize) ->
         true => None,
         false => Some(B64.decode(&fk).ok().and_then(|b| b.try_into().ok()).ok_or("첨부파일의 키가 올바르지 않습니다")?),
     };
+    #[allow(clippy::let_unit_value)]
+    let _busy = host::busy();
     let mut io = host::transfer(app, conn).await?;
     write_frame(&mut io, &json!({ "t": "chat_fetch", "rid": "f", "id": id, "idx": idx })).await?;
     let h = read_frame(&mut io, IO_TIMEOUT).await?;

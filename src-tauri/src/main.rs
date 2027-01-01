@@ -6,6 +6,8 @@ mod e2ee;
 mod gpu;
 mod history;
 mod lan_chat;
+#[cfg(feature = "live-test")]
+mod livetest;
 mod net;
 mod notify;
 mod paste;
@@ -16,6 +18,7 @@ mod shell;
 mod state;
 mod tray;
 mod ui;
+mod updater;
 #[cfg(windows)]
 mod windrop;
 
@@ -616,6 +619,12 @@ fn main() {
             paste::paste_write,
             paste::paste_drop,
             paste::paste_native,
+            updater::update_status,
+            updater::update_check,
+            updater::update_install,
+            updater::unsent,
+            #[cfg(feature = "live-test")]
+            livetest::live_out,
             set_status,
             forget_peer,
             search_contacts,
@@ -725,6 +734,7 @@ fn main() {
             app.manage(chat::Chat::load(&dir));
             app.manage(history::History::open(&dir));
             paste::clean(&dir);
+            app.manage(updater::Updater::default());
             app.manage(lan_chat::LanChat::load(&dir));
             app.manage(AppState::new(dir, port, settings, dl));
             app.state::<AppState>().save_settings();
@@ -736,6 +746,9 @@ fn main() {
             net::start(h.clone(), tcp, udp);
             relay::rebuild_peers(&h);
             relay::start(h.clone());
+            updater::start(&h);
+            #[cfg(feature = "live-test")]
+            livetest::start(&h);
             let files = if restarted { vec![] } else { shell::files_from_args(&args, &cwd) };
             // Started at login, it waits in the tray; started by hand, it opens.
             if files.is_empty() && (restarted || !args.iter().any(|a| a == "--autostart")) {

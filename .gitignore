@@ -20,3 +20,4 @@ mobile/plugin/android/.gradle/
 mobile/ui/shared/
 mobile/src-tauri/gen/android/app/google-services.json
 ui-shots/
+release/out/

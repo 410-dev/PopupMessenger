@@ -4,6 +4,7 @@
 //   dialog(title, body, {ok, danger, onok, cancel, wide})  a sheet with buttons; returns close()
 //   toast(text), pickFiles(limits) -> [{ref, name, size}], dropFile(f)
 //   viewing(conn, room) tells the app what is on screen (no notifications for it)
+//   unsent(yes)         (optional) something is written and not sent
 //   takeFiles(files)    pasted File objects as what pickFiles gives
 //   pasteNative()       (optional) the same for what only the app can read
 //   still(f)            (optional) a still of a picked video
@@ -174,6 +175,8 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
       ta.style.height = `${Math.min(ta.scrollHeight, 150)}px`;
     });
     go.disabled = !usable() || (!ta.value.trim() && !files.length);
+    // An update does not start the app again over something half written.
+    ChatHost.unsent?.(!!ta.value.trim() || files.length > 0 || [...drafts.values()].some((t) => t.trim()));
   }
 
   const at = { conn, id, el, room: () => room, goTo };

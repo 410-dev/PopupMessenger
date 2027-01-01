@@ -204,7 +204,9 @@ fn on_menu(app: &AppHandle, id: &str) {
             tauri::async_runtime::spawn(async move {
                 net::send_bye(&a).await;
                 crate::relay::logout(&a).await;
-                a.exit(0);
+                if !crate::updater::on_quit(&a) {
+                    a.exit(0);
+                }
             });
         }
         s if s.starts_with("st:") => {

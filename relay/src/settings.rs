@@ -235,6 +235,8 @@ pub struct ServerSettings {
     /// Blank: the host of `public_url`, else the first TLS name.
     pub domain: String,
     pub exchange: ServerExchange,
+    /// New versions of the desktop apps: "auto", "approve" or "off" (updates.rs).
+    pub updates: String,
 }
 
 /// What the server lets tenancies exchange beyond themselves. A tenancy's
@@ -273,6 +275,7 @@ impl From<&Settings> for ServerSettings {
             user_portal: s.user_portal,
             domain: String::new(),
             exchange: ServerExchange::default(),
+            updates: "approve".into(),
         }
     }
 }
@@ -285,8 +288,11 @@ impl ServerSettings {
         s.login_max_failures = self.login_max_failures;
         s.login_lockout_minutes = self.login_lockout_minutes;
         s.normalize();
-        let (domain, exchange) = (self.domain.clone(), self.exchange.clone());
+        let (domain, exchange, updates) = (self.domain.clone(), self.exchange.clone(), self.updates.clone());
         *self = Self::from(&s);
+        if ["auto", "off"].contains(&updates.as_str()) {
+            self.updates = updates;
+        }
         self.domain = domain
             .trim()
             .trim_end_matches('.')

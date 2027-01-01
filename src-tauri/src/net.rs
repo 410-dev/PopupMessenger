@@ -341,6 +341,7 @@ struct MsgHdr {
 async fn handle_conn(app: AppHandle, mut s: TcpStream, addr: SocketAddr) -> Result<(), String> {
     let _ = s.set_nodelay(true);
     let hdr = read_frame(&mut s, Duration::from_secs(10)).await?;
+    let _busy = crate::updater::busy();
     match hdr["t"].as_str() {
         Some("meta") => {
             let me = app.state::<AppState>().my_meta();
@@ -646,6 +647,7 @@ pub async fn send(
     group: Option<String>,
     reveal: bool,
 ) -> Vec<SendResult> {
+    let _busy = crate::updater::busy();
     let st = app.state::<AppState>();
     let group = group.and_then(|id| st.data.lock().unwrap().groups.iter().find(|g| g.id == id).cloned());
     let info = group.as_ref().filter(|_| reveal).map(|g| {

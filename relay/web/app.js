@@ -453,6 +453,7 @@ const SERVER_PAGES = [
   ['server', '대시보드', pServer],
   ['tenancies', 'Tenancy', pTenancies],
   ['server-settings', '서버 설정', pServerSettings],
+  ['updates', '앱 업데이트', pUpdates],
   ['audit', '서버 감사 로그', pAudit],
   ['admins', '총괄 관리자', pAdmins],
 ];
@@ -1153,7 +1154,7 @@ const ACTIONS = {
   archive_file: '감사 첨부 다운로드', archive_delete: '감사 사본 삭제@@ev',
   user_login: '포털 로그인', user_login_failed: '포털 로그인 실패', user_password: '포털 비밀번호 변경', user_name: '포털 이름 변경',
   user_device_kick: '포털 기기 연결 끊기', user_device_delete: '포털 기기 등록 해제',
-  server_settings: '서버 설정 변경', tenancy_create: 'Tenancy 생성', tenancy_update: 'Tenancy 수정', tenancy_delete: 'Tenancy 삭제@@ev',
+  server_settings: '서버 설정 변경', update_approve: '앱 업데이트 배포', update_withdraw: '앱 업데이트 배포 중지', update_import: '앱 업데이트 올리기', tenancy_create: 'Tenancy 생성', tenancy_update: 'Tenancy 수정', tenancy_delete: 'Tenancy 삭제@@ev',
   tenancy_purge: 'Tenancy 사용자 일괄 삭제', account_purge: '사용자 일괄 삭제@@ev', account_move: '계정 Tenancy 이동',
   account_moved_in: '다른 Tenancy에서 옮겨 옴', account_moved_out: '다른 Tenancy로 옮겨 감',
   department_create: '부서 생성', department_update: '부서 수정@@ev', department_delete: '부서 삭제@@ev', department_members: '부서 구성원 변경',
@@ -1313,6 +1314,50 @@ function pServerSettings(c, ph) {
       w.exchange.cross_tenancy && t('서버 내 Tenancy 간 전송이 켜져 있습니다. 실제로 주고받으려면 양쪽 Tenancy도 정책에서 허용해야 합니다.'),
     ],
   });
+}
+
+/** New versions of the desktop apps (updates.rs). */
+async function pUpdates(c, ph) {
+  const MODES = [['auto', '새 버전을 바로 배포'], ['approve', '승인한 버전만 배포'], ['off', '배포 안 함']];
+  ph.append(h('span', { class: 'sub' }, t('연결된 PC 앱(Windows, macOS, Linux)이 여기서 새 버전을 받습니다')));
+  const box = h('div', { class: 'stack' });
+  c.append(box);
+  const run = async (what, text) => { try { const r = await api('POST', `/api/updates/${what}`); draw(r); toast(text(r)); } catch (e) { fail(e); } };
+  const version = (title, v, ...btns) => h('div', { class: 'fs' }, h('div', { class: 'hd' }, title), !v ? h('div', { class: 'row' }, h('label', {}, ''), h('div', { class: 'ctl mu' }, t('(없음)'))) : [
+    h('div', { class: 'row' }, h('label', {}, t('버전')), h('div', { class: 'ctl' }, h('b', {}, v.version), v.notes && h('div', { class: 'help', style: 'white-space:pre-wrap' }, v.notes))),
+    h('div', { class: 'row' }, h('label', {}, t('파일')), h('div', { class: 'ctl' }, v.files.map((f) => h('div', {}, h('span', { class: 'mono' }, f.name), h('span', { class: 'mu' }, ` ${bytes(f.size)}`))))),
+    h('div', { class: 'row' }, h('label', {}, ''), h('div', { class: 'ctl' }, h('span', { class: 'line' }, btns)))]);
+  async function setMode(v) {
+    try { const s = (await api('GET', '/api/server/settings')).settings; await api('PUT', '/api/server/settings', { ...s, updates: v }); toast(t('저장했습니다')); } catch (e) { fail(e); }
+    draw(await api('GET', '/api/updates'));
+  }
+  const pick = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => upload([...pick.files]) });
+  async function upload(files) {
+    pick.value = '';
+    // The list first: the server starts over with it.
+    files.sort((a, b) => (b.name === 'updates.json') - (a.name === 'updates.json'));
+    try {
+      for (const f of files) {
+        toast(`${f.name}…`);
+        const r = await fetch(`/api/updates/files/${encodeURIComponent(f.name)}`, { method: 'PUT', credentials: 'same-origin', headers: { 'X-Relay-Admin': '1' }, body: f });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+      }
+      await run('import', (r) => t('{v} 버전을 배포합니다', { v: r.done }));
+    } catch (e) { fail(e); }
+  }
+  function draw(u) {
+    box.replaceChildren(h('div', { class: 'form' },
+      h('div', { class: 'fs' }, h('div', { class: 'hd' }, t('배포 방식')),
+        h('div', { class: 'row' }, h('label', {}, t('새 버전이 나오면')), h('div', { class: 'ctl' }, h('select', { onchange: (e) => setMode(e.target.value) }, MODES.map(([k, x]) => h('option', { value: k, selected: k === u.mode }, t(x)))),
+          h('div', { class: 'help' }, t('GitHub에서 한 시간마다 확인합니다. 앱은 개발자의 서명을 직접 확인하므로 이 서버나 중간에서 바뀐 파일은 설치되지 않습니다')))),
+        h('div', { class: 'row' }, h('label', {}, t('마지막 확인')), h('div', { class: 'ctl' }, h('span', { class: 'line' }, u.checked ? ago(u.checked) : t('(없음)'),
+          u.mode !== 'off' && h('button', { class: 'btn', onclick: () => run('check', (r) => (r.done ? t('새 버전을 받았습니다') : t('새 버전이 없습니다'))) }, t('지금 확인')),
+          h('button', { class: 'btn', onclick: () => pick.click() }, t('파일 직접 올리기'))), pick,
+        u.error && h('div', { class: 'help err' }, u.error), h('div', { class: 'help' }, t('인터넷이 막힌 서버라면 릴리스의 파일을 모두(updates.json, updates.json.minisig 포함) 골라 올리세요'))))),
+      version(t('배포 중'), u.live, h('button', { class: 'btn', onclick: async () => { if (await confirmBox(t('배포 중지'), [h('p', {}, t('아직 받지 않은 앱에는 더 주지 않습니다. 이미 설치한 앱은 그대로입니다.'))], t('배포 중지'))) run('withdraw', () => t('배포를 멈췄습니다')); } }, t('배포 중지'))),
+      u.waiting && version(t('승인 대기'), u.waiting, h('button', { class: 'btn pri', onclick: () => run('approve', (r) => t('{v} 버전을 배포합니다', { v: r.done })) }, t('배포')))));
+  }
+  draw(await api('GET', '/api/updates'));
 }
 
 async function settingsPage(c, ph, { defs, url, sub, before, warns }) {
@@ -2090,6 +2135,14 @@ const EN = {
   '디스크를 많이 쓸 수 있습니다. 서버 총괄 관리자가 막아 둘 수 있습니다. 끄면 파일 이름과 크기만 남습니다': "Can use a lot of disk. The server administrator may disallow it. When off, only file names and sizes are kept",
   '감사 보관 기간': "Audit retention", '일': "days", '지나면 사본과 첨부파일을 삭제합니다': "Copies and attachments are deleted afterwards", '기록': "Logging",
   '감사 로그 보관': "Audit log retention",
+  // app updates
+  '앱 업데이트': "App updates", '연결된 PC 앱(Windows, macOS, Linux)이 여기서 새 버전을 받습니다': "Connected desktop apps (Windows, macOS, Linux) get new versions from here",
+  '새 버전을 바로 배포': "Offer new versions at once", '승인한 버전만 배포': "Offer only approved versions", '배포 안 함': "Do not offer any",
+  '배포 방식': "Distribution", '새 버전이 나오면': "When there is a new version", '버전': "Version", '파일': "Files", '마지막 확인': "Last checked", '지금 확인': "Check now",
+  'GitHub에서 한 시간마다 확인합니다. 앱은 개발자의 서명을 직접 확인하므로 이 서버나 중간에서 바뀐 파일은 설치되지 않습니다': "Checked on GitHub every hour. The apps verify the developer's signature themselves, so files changed here or on the way are not installed",
+  '파일 직접 올리기': "Upload files", '인터넷이 막힌 서버라면 릴리스의 파일을 모두(updates.json, updates.json.minisig 포함) 골라 올리세요': "On a server without internet access, select and upload all files of the release, including updates.json and updates.json.minisig",
+  '배포 중': "Offered", '승인 대기 ': "Waiting", '배포': "Offer", '배포 중지': "Stop offering", '배포를 멈췄습니다': "No longer offered", '{v} 버전을 배포합니다': "Version {v} is being offered",
+  '아직 받지 않은 앱에는 더 주지 않습니다. 이미 설치한 앱은 그대로입니다.': "Apps that do not have it yet will not get it. Those that installed it keep it.", '새 버전을 받았습니다': "Got a new version", '새 버전이 없습니다': "There is no new version",
   // server settings
   '클라이언트와 이 관리 화면에 표시됩니다': "Shown in clients and in this console", '서버 주소 (주소 체계)': "Server domain (addresses)",
   '주소 "사용자@tenancy:서버"의 서버 부분. 비우면 사용자 접속 주소의 호스트, 그것도 없으면 인증서 이름을 씁니다': "The server part of \"user@tenancy:server\" addresses. Blank: the host of the public address, or else the certificate name",

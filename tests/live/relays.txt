@@ -1,0 +1,6 @@
+# Commits of released relay servers that the app is tried against (tests/live/live.py compat).
+# Add the commit of each relay release; never remove one without telling its operators.
+cd6405e
+3ae2f6e
+3b9f2ad
+b6c8782

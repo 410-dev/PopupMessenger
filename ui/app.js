@@ -319,7 +319,22 @@ async function main() {
     unread = (await invoke('inbox')).filter((m) => !m.read).length;
     drawTabs();
   };
-  render(h('header', { class: 'top' }, tabsEl, meBtn, iconBtn('gear', '설정', () => invoke('open_settings'))), stage);
+  const gear = iconBtn('gear', '설정', () => invoke('open_settings'));
+  const news = h('div', { class: 'news', hidden: true });
+  // Installs itself when nobody is here; only what needs the user is said aloud.
+  const drawNews = async () => {
+    const u = await invoke('update_status');
+    const ready = u.phase === 'ready' || u.phase === 'blocked';
+    gear.classList.toggle('dot1', ready);
+    gear.title = ready ? `설정 · 새 버전 ${u.version}` : '설정';
+    news.hidden = !(ready && (u.manual || u.failed || u.phase === 'blocked')) || news.dataset.no === u.version;
+    put(news, ic('update', 16), h('span', { class: 'grow1' }, u.phase === 'blocked' ? `새 버전 ${u.version}: 업데이트하면 연결할 수 없는 서버가 있습니다` : `새 버전 ${u.version} 버전을 설치할 수 있습니다`),
+      h('button', { type: 'button', class: 'mini', onclick: () => (u.phase === 'blocked' ? invoke('open_settings') : invoke('update_install', { anyway: false }).catch((e) => toast(errText(e)))) }, u.phase === 'blocked' ? '보기' : '설치'),
+      iconBtn('x', '나중에', () => { news.dataset.no = u.version; news.hidden = true; }, { px: 14 }));
+  };
+  render(h('header', { class: 'top' }, tabsEl, meBtn, gear), news, stage);
+  on('update', calm(drawNews));
+  drawNews();
   on('status relay peers', calm(drawMe));
   on('inbox', main.badges);
   on('goto', (v) => openTab(v.tab || tab, v.focus));
@@ -898,6 +913,31 @@ async function settings() {
   drawRelay(relayBox);
   on('relay', () => drawRelay(relayBox));
 
+  /** New versions of the app (src-tauri/src/updater.rs). */
+  const updateCard = () => {
+    const box = h('div', { class: 'form' });
+    const draw = async () => {
+      const u = await invoke('update_status');
+      const go = (label, anyway, cls = 'primary') => h('button', { type: 'button', class: cls, onclick: () => invoke('update_install', { anyway }).catch((e) => toast(errText(e))) }, label);
+      const state = u.fixed ? '이렇게 실행한 앱은 자동으로 업데이트할 수 없습니다'
+        : u.phase === 'checking' ? '확인하는 중…'
+          : u.phase === 'loading' ? `${u.version} 내려받는 중… ${size(u.done)} / ${size(u.total)}`
+            : u.phase === 'ready' ? (u.manual ? `${u.version} 버전을 받았습니다. 관리자 권한이 필요해 직접 설치해야 합니다` : u.failed ? `${u.version} 버전을 자동으로 설치하지 못했습니다. 직접 설치해 보세요` : `${u.version} 버전을 받았습니다. 자리를 비우거나 앱을 끌 때 설치합니다`)
+              : u.phase === 'blocked' ? `${u.version} 버전으로 업데이트하면 다음 서버에 연결할 수 없습니다: ${u.blocked.join(', ')}. 서버를 먼저 업데이트해 달라고 관리자에게 알려 주세요`
+                : s.update_from === 'off' ? '자동 업데이트를 껐습니다' : !u.sources.some((x) => x.has) ? '연결된 서버 중 업데이트를 주는 서버가 없습니다' : u.checked ? `최신 버전입니다 · ${time(u.checked)} 확인` : '곧 확인합니다';
+      const pick = h('select', { 'aria-label': '업데이트 받을 서버', onchange: async () => { await save({ update_from: pick.value }); invoke('update_check').catch(() => {}); draw(); } },
+        [['', '자동 (가장 새 버전)'], ...u.sources.map((x) => [x.id, `${x.label}${x.has ? '' : ' (업데이트를 주지 않음)'}`]), ['off', '업데이트하지 않음']].map(([v, t]) => h('option', { value: v, selected: v === s.update_from }, t)));
+      put(box, h('div', {}, h('b', {}, `PopupMessenger ${u.current}`), h('div', { class: u.phase === 'blocked' || u.failed ? 'warn' : 'mu small', style: 'margin-top:4px' }, state), u.error && h('div', { class: 'err small' }, u.error)),
+        u.phase === 'loading' && h('progress', { max: u.total || 1, value: u.done }),
+        u.version && u.notes && h('details', {}, h('summary', { class: 'mu' }, '바뀐 점'), h('div', { class: 'body small', style: 'padding-top:6px' }, u.notes)),
+        !u.fixed && [field('받을 서버', pick), h('div', { class: 'bar', style: 'justify-content:flex-start' }, u.phase === 'ready' && go(u.manual ? '설치' : '지금 설치하고 다시 시작', false), u.phase === 'blocked' && go('그래도 업데이트', true, 'danger'),
+          h('button', { type: 'button', disabled: ['checking', 'loading'].includes(u.phase), onclick: () => invoke('update_check').catch(() => {}) }, '지금 확인'))]);
+    };
+    on('update relay', calm(draw, 200));
+    draw();
+    return card('업데이트', box);
+  };
+
   const PAGES = [
     ['users', '내 정보', () => [
       card(null, face, field('이름', name), nameWarn, field('서명 (새 쪽지와 답장 끝에 붙습니다)', typed('signature', h('textarea', { rows: 3, placeholder: '예: 홍길동 / 개발팀 내선 1234' })))),
@@ -915,6 +955,7 @@ async function settings() {
         me.os !== 'linux' && h('button', { type: 'button', class: 'self0', onclick: () => invoke('open_notification_settings').catch((x) => toast(errText(x))) }, `${me.os === 'macos' ? 'macOS' : 'Windows'} 알림 설정 열기`)),
       card('채팅', toggle('link_preview', '링크 미리보기 보내기', '보낸 링크의 제목과 그림을 이 컴퓨터가 가져와 메시지에 붙입니다')),
       card('쪽지가 오면', option('쪽지가 오면', 'note_notify', [[false, '창 바로 띄우기', '화면 가운데, 다른 창 위에 열립니다.'], [true, '알림으로 알리기', '알림을 누르면 쪽지가 열립니다.']])),
+      updateCard(),
       card('실행', toggle('autostart', '로그인할 때 자동 실행', '창을 열지 않고 트레이에서 기다립니다')),
       card('메모리', option('메모리', 'perf_mode', [[false, '효율 모드', '창을 닫으면 메모리를 바로 돌려줍니다.'], [true, '성능 모드', '창 하나를 미리 준비해 바로 엽니다. 메모리를 더 씁니다.']])),
       me.gpu?.choice && gpuCard()]],
@@ -1145,6 +1186,7 @@ const ChatHost = {
   takeFiles: async (files) => asFiles(await keepPasted(files)),
   pasteNative: async () => asFiles(await invoke('paste_native')),
   dropFile: (f) => invoke('paste_drop', { ref: f.ref }),
+  unsent: (on) => { if (on !== ChatHost.held) { ChatHost.held = on; invoke('unsent', { on }); } },
   viewing: (conn, room) => invoke('chat_viewing', { conn, room }),
   /** Over the room; Escape closes it like a dialog. */
   panel: (el, room) => {

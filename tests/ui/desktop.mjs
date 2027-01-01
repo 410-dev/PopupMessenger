@@ -169,6 +169,10 @@ const CASES = [
     await p.waitForTimeout(300);
   }],
   ...['모양', '알림과 실행', '파일', '네트워크', '릴레이 서버'].map((t, i) => [`settings-${i + 1}`, { v: 'settings' }, [[720, 600]], click(`[title="${t}"]`), { keys: true }]),
+  ['update-none', { v: 'settings' }, [[720, 600], [420, 420]], click('[title="알림과 실행"]')],
+  ...[['ready', { phase: 'ready', version: '0.5.1', notes: '- 채팅 검색이 빨라졌습니다\n- 오류 수정' }], ['loading', { phase: 'loading', version: '0.5.1', done: 3e6, total: 9e7 }], ['blocked', { phase: 'blocked', version: '1.0.0', blocked: ['다른 조직 · 오래된 릴레이'] }], ['manual', { phase: 'ready', manual: true, version: '0.5.1' }]].flatMap(([n, update]) => [
+    [`update-${n}`, { v: 'settings' }, [[720, 600], [420, 420]], async (p) => { await p.click('[title="알림과 실행"]'); await p.locator('text=받을 서버').scrollIntoViewIfNeeded(); }, { update }],
+    [`update-${n}-main`, tab('people'), [[440, 780], [360, 420]], async (p) => { if (await p.isVisible('.news') !== ['blocked', 'manual'].includes(n)) throw new Error('news'); }, { update }]]),
   ['settings-gpu', { v: 'settings' }, [[720, 600], [420, 420]], async (p) => {
     await p.click('[title="알림과 실행"]'); await p.click('text=GPU 직접 표시'); await p.click('.dialog .primary'); await p.waitForTimeout(250);
     const calls = await p.evaluate(() => window.__calls);

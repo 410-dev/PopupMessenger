@@ -72,6 +72,8 @@ pub struct RelayConfig {
     pub seen: Vec<String>,
     /// Server features from its hello ("device_target", "hold", "tenancy", ...).
     pub features: Vec<String>,
+    /// The relay protocol it speaks.
+    pub proto: u64,
     /// This device's "relay receive" setting: "allow", "device_off" or "all_off".
     pub hold: String,
 }
@@ -383,6 +385,7 @@ pub async fn join(
         username,
         policy: h["policy"].clone(),
         features: features(&h),
+        proto: h["proto"].as_u64().unwrap_or(PROTO),
         ..Default::default()
     };
     take_login(&mut cfg, &r);
@@ -675,6 +678,7 @@ async fn session(app: &AppHandle, link: &Arc<Link>) -> Stop {
         c.server_version = h["server"]["version"].as_str().unwrap_or(&c.server_version).to_string();
         c.domain = h["server"]["domain"].as_str().unwrap_or(&c.domain).to_string();
         c.features = features(&h);
+        c.proto = h["proto"].as_u64().unwrap_or(PROTO);
         if seen.trusted && !seen.fingerprint.is_empty() {
             c.fingerprint = seen.fingerprint.clone(); // a CA-valid certificate may rotate
         }
@@ -705,6 +709,7 @@ async fn session(app: &AppHandle, link: &Arc<Link>) -> Stop {
         let _ = wr.shutdown().await;
     });
     set_conn(app, link, "online", "");
+    crate::updater::news(app);
     {
         let (a, l) = (app.clone(), link.clone());
         tauri::async_runtime::spawn(async move {
@@ -769,6 +774,7 @@ async fn session(app: &AppHandle, link: &Arc<Link>) -> Stop {
                                 let _ = tx.send(f);
                             }
                         }
+                        "update" => crate::updater::news(app),
                         "kicked" => break Stop::Net(f["reason"].as_str().unwrap_or("서버가 연결을 끊었습니다").to_string()),
                         _ => {}
                     }
@@ -1376,6 +1382,7 @@ async fn upload(app: &AppHandle, job: &str, label: &str, io: &mut Stream, files:
 
 async fn process_inbox(app: &AppHandle, link: &Arc<Link>) {
     let _one = link.inbox.lock().await;
+    let _busy = crate::updater::busy();
     let Ok(r) = request(link, json!({ "t": "inbox" })).await else { return };
     for item in r["list"].as_array().cloned().unwrap_or_default() {
         let mid = item["mid"].as_str().unwrap_or("").to_string();

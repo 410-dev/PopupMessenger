@@ -20,6 +20,7 @@ pub mod sso;
 pub mod store;
 pub mod tenant;
 pub mod tls;
+pub mod updates;
 pub mod ws;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -118,6 +119,7 @@ pub struct Server {
     pub sso: sso::Flows,
     /// Apps waiting for someone to sign in for them in a browser.
     pub app_logins: sso::AppLogins,
+    pub updates: updates::Updates,
     pub relay_port: u16,
     /// Names of the TLS certificate made for this server.
     pub tls_names: Vec<String>,
@@ -202,6 +204,7 @@ impl Server {
         self.set_server_settings(ServerSettings {
             domain: old.domain,
             exchange: old.exchange,
+            updates: old.updates,
             ..ServerSettings::from(&s)
         });
         let t = self.unmigrated();
@@ -483,6 +486,7 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
         user_sessions: Mutex::new(HashMap::new()),
         sso: sso::Flows::default(),
         app_logins: sso::AppLogins::default(),
+        updates: updates::Updates::open(&cfg.data_dir),
         relay_port: relay_addr.port(),
         tls_names: cfg.tls_names.clone(),
     });
@@ -495,6 +499,7 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
     tokio::spawn(relay::serve(server.clone(), relay_l));
     tokio::spawn(admin::serve(server.clone(), admin_l));
     tokio::spawn(janitor::run(server.clone()));
+    tokio::spawn(updates::run(server.clone()));
     let s = server.clone();
     tokio::spawn(async move {
         // Time for the apps to come back and say whether they are in use.

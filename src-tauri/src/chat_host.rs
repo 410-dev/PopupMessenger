@@ -60,6 +60,11 @@ pub fn link_previews(app: &AppHandle) -> bool {
     app.state::<AppState>().settings.lock().unwrap().link_preview
 }
 
+/// Held while something is on its way, so that an update does not cut it off.
+pub fn busy() -> crate::updater::Busy {
+    crate::updater::busy()
+}
+
 pub fn secure(app: &AppHandle, conn: &str) -> bool {
     policy(app, conn)["encryption"] == "e2ee"
 }

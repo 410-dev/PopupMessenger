@@ -1,0 +1,85 @@
+# The real app against real relay servers (tests/live): chats, every older server that is
+# still around, and the app replacing itself with a newer version.
+name: live
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["src-tauri/**", "ui/**", "relay/**", "tests/live/**", "release/**", ".github/workflows/live.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: live-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  live:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, bundle: nsis, kind: windows-x64 }
+          - { os: ubuntu-24.04, bundle: appimage, kind: linux-x64 }
+          - { os: macos-15, bundle: app, kind: macos-universal }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "src-tauri\nrelay", key: "live-${{ matrix.os }}" }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libfuse2t64 xvfb fonts-noto-cjk dbus-x11
+      - run: npm ci
+      - name: A key for this run only
+        run: |
+          npx tauri signer generate --ci -w "$RUNNER_TEMP/test.key" > /dev/null
+          python3 -c "import base64,os,pathlib; t=pathlib.Path(os.environ['RUNNER_TEMP']); (t/'test.pub').write_bytes(base64.b64decode((t/'test.key.pub').read_text()))" || python -c "import base64,os,pathlib; t=pathlib.Path(os.environ['RUNNER_TEMP']); (t/'test.pub').write_bytes(base64.b64decode((t/'test.key.pub').read_text()))"
+          { echo 'PM_UPDATE_KEY<<END'; cat "$RUNNER_TEMP/test.pub"; echo; echo END; } >> "$GITHUB_ENV"
+      - name: The servers, this one and the older ones
+        run: |
+          mkdir -p old
+          X=$([ "$RUNNER_OS" = Windows ] && echo .exe || true)
+          for c in $(grep -v '^#' tests/live/relays.txt | tr -d '\r'); do
+            git worktree add --detach wt $c
+            (cd wt/relay && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/relay/target/old" cargo build)
+            cp relay/target/old/debug/popup-relay$X old/relay-$c$X
+            git worktree remove --force wt
+          done
+          (cd relay && cargo build)
+      - name: The app, this version and a later one
+        run: |
+          mkdir -p new rel
+          for v in $(node -p "require('./src-tauri/tauri.conf.json').version") 9.9.9; do
+            npx tauri build --bundles ${{ matrix.bundle }} --features live-test --config "{\"version\":\"$v\",\"identifier\":\"com.popupmessenger.live\"}"
+            case "$RUNNER_OS" in
+              Windows) F=$(ls src-tauri/target/release/bundle/nsis/*_${v}_*-setup.exe); N=app-setup.exe;;
+              Linux) F=$(ls src-tauri/target/release/bundle/appimage/*_${v}_*.AppImage); N=app.AppImage;;
+              macOS) F=app.zip; ditto -c -k --keepParent src-tauri/target/release/bundle/macos/PopupMessenger.app app.zip; N=app.zip;;
+            esac
+            if [ $v = 9.9.9 ]; then cp "$F" rel/$N; else cp "$F" new/$N; cp src-tauri/target/release/popup-messenger* new/ 2>/dev/null || true; fi
+          done
+          PY=$(command -v python3 || command -v python)
+          UPDATE_KEY="$RUNNER_TEMP/test.key" UPDATE_PUB="$RUNNER_TEMP/test.pub" $PY release/manifest.py rel 9.9.9 - ${{ matrix.kind }}=$N
+      - name: Try it
+        run: |
+          PY=$(command -v python3 || command -v python)
+          case "$RUNNER_OS" in
+            Windows) X=.exe; APP="$(pwd -W)/new/popup-messenger.exe"; RUN="";;
+            Linux) X=; APP="$PWD/new/popup-messenger"; RUN="xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session --";;
+            macOS) X=; APP="$PWD/new/popup-messenger"; RUN="";;
+          esac
+          R="$(pwd -W 2>/dev/null || pwd)"
+          OLD=$(for c in $(grep -v '^#' tests/live/relays.txt | tr -d '\r'); do echo "$R/old/relay-$c$X"; done)
+          bad=0
+          for m in tls e2ee; do eval "$RUN $PY tests/live/live.py e2e '$APP' '$R/relay/target/debug/popup-relay$X' $m" || bad=1; done
+          eval "$RUN $PY tests/live/live.py compat '$APP' '$R/relay/target/debug/popup-relay$X' $(echo $OLD)" || bad=1
+          case "$RUNNER_OS" in
+            Windows) MSYS_NO_PATHCONV=1 ./new/app-setup.exe /S; sleep 8; APP="$(cygpath -m "$LOCALAPPDATA")/PopupMessenger/popup-messenger.exe"; ls -la "$APP";;
+            Linux) mkdir -p here; cp new/app.AppImage here/PopupMessenger.AppImage; chmod +x here/PopupMessenger.AppImage; APP="$PWD/here/PopupMessenger.AppImage";;
+            macOS) mkdir -p here; ditto -x -k new/app.zip here; APP="$PWD/here/PopupMessenger.app/Contents/MacOS/popup-messenger";;
+          esac
+          eval "$RUN $PY tests/live/live.py update '$APP' '$R/relay/target/debug/popup-relay$X' '$R/rel'" || bad=1
+          exit $bad

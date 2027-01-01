@@ -362,6 +362,7 @@ pub async fn lan_chat_send(app: AppHandle, msg: Outgoing) -> R<()> {
         return Err("잘못된 메시지입니다".into());
     }
     let p = peer(&app, &msg.room)?;
+    let _busy = host::busy();
     let g = net::gather(&app, &msg.id, &msg.files).await?;
     let files: Vec<Value> = g.list.iter().map(|f| json!({ "name": f.1, "size": f.2 })).collect();
     let mut hdr = json!({ "t": "chat", "id": msg.id, "text": msg.text, "reply": msg.reply, "files": files });

@@ -69,6 +69,8 @@ fn open(app: &AppHandle, label: &str, view: Value, title: &str, size: (f64, f64)
     #[cfg(windows)]
     let b = b.disable_drag_drop_handler(); // see windrop.rs
     let b = profile_webview(app, b);
+    #[cfg(feature = "live-test")]
+    let b = b.focused(false).background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
     let _w = b.build();
     #[cfg(windows)]
     if let Ok(w) = &_w {
@@ -156,6 +158,18 @@ pub fn spare_ready(app: &AppHandle, label: &str) {
     }
 }
 
+/// A note being read or written, people being picked, a server being joined: not a good
+/// moment to start again.
+pub fn small_windows(app: &AppHandle) -> bool {
+    let st = app.state::<AppState>();
+    let names: std::collections::HashMap<String, String> = st.aliases.lock().unwrap().iter().map(|(k, v)| (v.clone(), k.clone())).collect();
+    let spare = st.spare.lock().unwrap().as_ref().map(|s| s.0.clone());
+    app.webview_windows().keys().filter(|l| Some(*l) != spare.as_ref()).any(|l| {
+        let name = names.get(l).unwrap_or(l);
+        !["main", "room", "settings", "toast"].contains(&name.split('-').next().unwrap_or(""))
+    })
+}
+
 /// Drops the spare when performance mode is turned off.
 pub fn cool(app: &AppHandle) {
     let label = app.state::<AppState>().spare.lock().unwrap().take().map(|s| s.0);
@@ -166,6 +180,7 @@ pub fn cool(app: &AppHandle) {
 
 /// Forgets aliases and spare state of a destroyed window.
 pub fn forget(app: &AppHandle, real: &str) {
+    crate::updater::forget(app, real);
     let st = app.state::<AppState>();
     st.viewing.lock().unwrap().remove(real);
     // Without its main window the app lives in the menu bar only.

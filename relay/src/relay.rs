@@ -184,8 +184,9 @@ async fn session(
         // setting; "tenancy": `hello` may name a tenancy; "address": `send` and `resolve`
         // take addresses; "departments": the `departments` request; "chat": chat rooms;
         // "app_login": signing in through a browser; "active": the app says whether it is in
-        // use; "chat_extra": something may be added to a message later.
-        "features": ["device_target", "hold", "tenancy", "address", "departments", "chat", "app_login", "active", "chat_extra"],
+        // use; "chat_extra": something may be added to a message later;
+        // "updates": new versions of the app.
+        "features": ["device_target", "hold", "tenancy", "address", "departments", "chat", "app_login", "active", "chat_extra", "updates"],
         "policy": s.policy,
     });
     frame::write(&mut io, &reply).await?;
@@ -924,6 +925,7 @@ fn control_req(server: &Server, tn: &Tenant, me: &LoggedIn, t: &str, req: &Value
             store::audit_for(&tn.db(), &format!("device:{}", me.device), "user_name", &s_field(req, "name", 64), &me.account);
             Ok(json!({ "t": "ok" }))
         }
+        "update" => Ok(crate::updates::offer(server)),
         "active" => {
             if tn.hub.set_active(&me.device, req["on"] == true) {
                 crate::push::release(tn, &me.account);
@@ -1019,6 +1021,7 @@ async fn transfer(server: Arc<Server>, mut io: Box<dyn Io>, req: Value) -> Resul
             "fetch" => fetch(&tn, &mut io, &device, &req).await?,
             "chat_send" => crate::chat::send_files(&server, &tn, &mut io, &account, &device, &req).await?,
             "chat_fetch" => crate::chat::fetch(&tn, &mut io, &account, &req).await?,
+            "update_fetch" => crate::updates::send(&server, &mut io, &req).await?,
             "ack" => {
                 let mid = req["mid"].as_str().unwrap_or("");
                 let v = match ack(&tn, &device, mid) {

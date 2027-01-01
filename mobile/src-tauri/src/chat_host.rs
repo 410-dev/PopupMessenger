@@ -60,6 +60,9 @@ pub fn link_previews(app: &AppHandle) -> bool {
     app.state::<App>().store.settings.lock().unwrap().link_preview
 }
 
+/// Only computers update themselves.
+pub fn busy() {}
+
 pub fn secure(app: &AppHandle, conn: &str) -> bool {
     policy(app, conn)["encryption"] == "e2ee"
 }

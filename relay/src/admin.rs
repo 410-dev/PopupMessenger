@@ -14,12 +14,12 @@ use crate::relay::{hash_password, verify_password};
 use crate::settings::{Limits, ServerSettings, TenantSettings, MAX_DEVICES_CAP};
 use crate::store::{self, now_ms};
 use crate::tenant::{Tenant, UNMIGRATED};
-use crate::{janitor, sso, AdminSession, Server};
+use crate::{janitor, sso, updates, AdminSession, Server};
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
@@ -231,6 +231,10 @@ pub async fn serve(server: Arc<Server>, l: TcpListener) {
         .route("/api/logout", post(logout))
         .route("/api/server", get(server_overview))
         .route("/api/server/settings", get(get_server_settings).put(put_server_settings))
+        .route("/api/updates", get(updates_info))
+        .route("/api/updates/{what}", post(updates_do))
+        // Installers are large; they go to disk as they come.
+        .route("/api/updates/files/{name}", put(updates_file).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/tenancies", get(tenancies).post(create_tenancy))
         .route("/api/tenancies/{id}", patch(patch_tenancy).delete(delete_tenancy))
         .route("/api/tenancies/{id}/purge", post(purge_tenancy))
@@ -629,6 +633,54 @@ async fn put_server_settings(State(server): S, ServerAdmin(a): ServerAdmin, Json
         store::audit_server(&server.db(), &a.actor(), "server_settings", &ch.join(", "), None);
     }
     Ok(Json(json!({ "settings": new, "changes": ch })))
+}
+
+async fn updates_info(State(server): S, _a: ServerAdmin) -> Res {
+    Ok(Json(updates::info(&server)))
+}
+
+async fn updates_do(State(server): S, ServerAdmin(a): ServerAdmin, Path(what): Path<String>) -> Res {
+    let done = match what.as_str() {
+        "check" => updates::fetch(&server).await.map(|new| if new { "found".to_string() } else { String::new() }),
+        "approve" => updates::approve(&server),
+        "withdraw" => updates::withdraw(&server),
+        "import" => updates::import(&server).await,
+        _ => return Err(ApiErr(StatusCode::NOT_FOUND, "없는 작업입니다".into())),
+    }
+    .map_err(bad)?;
+    if what != "check" {
+        store::audit_server(&server.db(), &a.actor(), &format!("update_{what}"), &done, None);
+    }
+    let mut v = updates::info(&server);
+    v["done"] = json!(done);
+    Ok(Json(v))
+}
+
+/// One file of a release, before `import`. The list first: it starts over.
+async fn updates_file(State(server): S, _a: ServerAdmin, Path(name): Path<String>, body: axum::body::Body) -> Res {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    if !updates::plain_name(&name) {
+        return Err(bad("파일 이름이 올바르지 않습니다"));
+    }
+    let dir = server.updates.incoming();
+    let io = |e: std::io::Error| bad(e.to_string());
+    if name == updates::MANIFEST {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+    tokio::fs::create_dir_all(&dir).await.map_err(io)?;
+    let mut f = tokio::fs::File::create(dir.join(&name)).await.map_err(io)?;
+    let (mut s, mut n) = (body.into_data_stream(), 0u64);
+    while let Some(b) = s.next().await {
+        let b = b.map_err(|e| bad(e.to_string()))?;
+        n += b.len() as u64;
+        if n > updates::FILE_MAX {
+            return Err(bad("파일이 너무 큽니다"));
+        }
+        f.write_all(&b).await.map_err(io)?;
+    }
+    f.flush().await.map_err(io)?;
+    Ok(Json(json!({ "size": n })))
 }
 
 async fn tenancies(State(server): S, _a: ServerAdmin) -> Res {

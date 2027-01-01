@@ -110,6 +110,8 @@ pub struct Settings {
     pub people_max: u32,
     /// Links sent in chats get a preview, which this computer makes.
     pub link_preview: bool,
+    /// Where new versions come from: "" (any server), the id of a connection, or "off".
+    pub update_from: String,
     /// Last size of the main window.
     pub main_size: Option<(f64, f64)>,
 }
@@ -167,6 +169,7 @@ impl Default for Settings {
             people_order: "lan".into(),
             people_max: 100,
             link_preview: true,
+            update_from: String::new(),
             main_size: None,
         }
     }
