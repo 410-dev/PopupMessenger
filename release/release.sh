@@ -23,16 +23,17 @@ run() { gh run list -w $1 -b main -L 20 --json databaseId,headSha,conclusion -q 
   [[ $ok == success ]] && { echo $id; return; }; done; }
 ID=$(run build); [[ -n $ID ]] || { echo "no finished build of this commit"; exit 1; }
 [[ -n $(run live) ]] || { echo "\"live\" has not passed for this commit"; exit 1; }
-OUT=$PWD/release/out/$V; rm -rf $OUT; mkdir -p $OUT/ci
-gh run download $ID -D $OUT/ci
-cp $OUT/ci/windows/**/*-setup.exe $OUT/PopupMessenger_${V}_x64-setup.exe
-cp $OUT/ci/windows/**/*.msi $OUT/PopupMessenger_${V}_x64.msi
+# A new folder each time; old ones are for you to throw away.
+OUT=$PWD/release/out/$V-$(date +%Y%m%d-%H%M%S); CI=$OUT-ci; mkdir -p $OUT $CI
+gh run download $ID -D $CI
+cp $CI/windows/**/*-setup.exe $OUT/PopupMessenger_${V}_x64-setup.exe
+cp $CI/windows/**/*.msi $OUT/PopupMessenger_${V}_x64.msi
 for s in linux: linux-ubuntu22.04:_ubuntu22.04; do
-  cp $OUT/ci/${s%%:*}/**/*.AppImage $OUT/PopupMessenger_${V}_amd64${s#*:}.AppImage
-  cp $OUT/ci/${s%%:*}/**/*.deb $OUT/popup-messenger_${V}_amd64${s#*:}.deb
+  cp $CI/${s%%:*}/**/*.AppImage $OUT/PopupMessenger_${V}_amd64${s#*:}.AppImage
+  cp $CI/${s%%:*}/**/*.deb $OUT/popup-messenger_${V}_amd64${s#*:}.deb
 done
-rm -rf $OUT/ci
-# macOS: here, for the signature.
+# macOS: here, for the signature. The certificate is in a keychain of its own.
+KC=$HOME/.config/appstoreconnect/developer-id; [[ ! -f $KC/release.keychain-db ]] || security unlock-keychain -p "$(<$KC/keychain.pass)" $KC/release.keychain-db
 ID=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
 [[ -n $ID ]] || { echo "no Developer ID certificate in the keychain"; exit 1; }
 set -a; . ~/.config/appstoreconnect/env; set +a
@@ -43,7 +44,7 @@ B=src-tauri/target/universal-apple-darwin/release/bundle; APP=$B/macos/PopupMess
 DMG=$OUT/PopupMessenger_${V}_universal.dmg; cp $B/dmg/PopupMessenger_${V}_universal.dmg $DMG
 xcrun notarytool submit $DMG --key $APPLE_API_KEY_PATH --key-id $APPLE_API_KEY --issuer $APPLE_API_ISSUER --wait
 xcrun stapler staple $DMG
-spctl -a -vv -t install $DMG; spctl -a -vv $APP
+spctl -a -vv -t open --context context:primary-signature $DMG; spctl -a -vv $APP; xcrun stapler validate $APP
 ditto -c -k --keepParent $APP $OUT/PopupMessenger_${V}_macos.zip
 python3 release/manifest.py $OUT $V $NOTES windows-x64=PopupMessenger_${V}_x64-setup.exe windows-x64-msi=PopupMessenger_${V}_x64.msi \
   macos-universal=PopupMessenger_${V}_macos.zip linux-x64=PopupMessenger_${V}_amd64.AppImage linux-x64-deb=popup-messenger_${V}_amd64.deb \
