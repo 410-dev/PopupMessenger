@@ -1,0 +1,3 @@
+# Signed, or compared byte by byte.
+relay/updates.pub -text
+relay/tests/updates/* -text

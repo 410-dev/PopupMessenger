@@ -141,3 +141,15 @@ DATA_DIR=target/dev-data ADMIN_BIND=127.0.0.1:18080 cargo run
 | `PUSH_APNS_SANDBOX` | 개발용으로 서명한 앱이면 `1` |
 
 키 파일은 컨테이너의 `relay` 사용자(uid 10001)가 읽을 수 있어야 합니다. 키가 잘못되면 시작 후 첫 접속 때 로그에 `push: … is off: …`가 남습니다.
+
+## PC 앱 업데이트 나눠 주기
+
+서버는 한 시간마다 GitHub Releases에서 새 버전을 가져와(약 350MB), 연결된 Windows, macOS, Linux 앱에 나눠 줍니다. 관리 화면의 서버 > **앱 업데이트**에서 정합니다.
+
+| 배포 방식 | |
+|---|---|
+| 승인한 버전만 배포 (기본) | 받아 두고 관리자가 승인하면 배포 |
+| 새 버전을 바로 배포 | 받는 대로 배포 |
+| 배포 안 함 | 가져오지 않음 |
+
+인터넷이 막힌 서버에는 릴리스의 파일을 모두 직접 올립니다. 다른 곳에서 가져오려면 `UPDATES_URL`(기본 `https://github.com/410-dev/PopupMessenger/releases/latest/download`)을 지정합니다. 파일은 개발자의 서명을 확인한 뒤에만 받아들이며, 앱도 다시 확인합니다.

@@ -680,3 +680,31 @@ curl -s https://relay.example.com/api/v1/send -H "Authorization: Bearer $KEY" \
 ```
 
 `delete`와 `preview`(`preview`에 11.2의 미리보기)는 그 기기가 보낸 메시지에만 적용합니다. `chat`의 `posters`는 11.2와 같습니다.
+
+---
+
+## 14. 앱 업데이트 (`updates` 기능)
+
+PC 앱은 연결된 릴레이 서버에서 새 버전을 받습니다. 서버는 파일을 나눠 줄 뿐이고, 믿을 수 있는지는 앱이 내장한 공개키로 직접 확인합니다. 그래서 어느 서버에서 받든 안전하고, 서버나 중간에서 바뀐 파일은 설치되지 않습니다.
+
+```json
+→ { "t": "update", "rid": "40" }                         // 제어 연결
+← { "t": "update", "rid": "40", "manifest": "<updates.json의 원문>", "sig": "<updates.json.minisig의 원문>" }   // 없으면 manifest: null
+→ { "t": "update_fetch", "rid": "41", "version": "0.5.1", "file": "windows-x64", "from": 0 }   // 전송 연결. from: 이어 받을 위치
+← { "t": "update_file", "rid": "41", "size": 3494306 }  (바이트)
+```
+
+`updates.json`: `{ "version", "notes", "protocols": [1], "files": { "<종류>": { "name", "size", "sha256" } } }`. 목록 전체를 minisign으로 서명하므로 해시로 연결된 파일도 함께 보증됩니다. 종류는 `windows-x64`, `windows-x64-msi`, `macos-universal`, `linux-x64`, `linux-x64-deb`와 Ubuntu 22.04용 `linux-x64-ubuntu22.04`, `linux-x64-deb-ubuntu22.04`입니다. 서버에 새 버전이 생기면 `update` 이벤트를 보냅니다.
+
+### 14.1 서버가 여럿일 때
+
+- 모든 서버에 물어 **가장 높은 버전**을 받습니다. 같으면 목록에서 위에 있는 서버를 쓰고, 받다가 실패하면 다음 서버로 넘어갑니다. 지금보다 낮은 버전은 설치하지 않습니다. 사용자가 특정 서버만 쓰거나 끌 수 있습니다.
+- 서버 버전은 저마다 달라도 됩니다. 앱은 `hello`의 `features`를 연결마다 따로 기억해, 그 서버가 아는 기능만 씁니다.
+- `protocols`에 등록된 서버 중 하나의 `proto`라도 없으면 설치하지 않고 사용자에게 어느 서버인지 알립니다.
+
+### 14.2 호환 규칙
+
+1. 새 기능은 `features`에 이름을 더하는 방식으로만 추가합니다. 모르는 요청, 이벤트, 필드는 무시되어야 합니다.
+2. 이미 있는 것의 뜻을 바꿔야 하면 `proto`를 올리고, 앱은 이전 번호도 계속 지원합니다.
+3. 서버는 앱이 너무 새롭다는 이유로 거부하지 않습니다.
+4. 릴레이를 새로 낼 때마다 `tests/live/relays.txt`에 그 커밋을 더합니다. 앱은 배포 전에 거기 있는 모든 서버와 시험합니다.
