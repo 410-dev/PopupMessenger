@@ -75,6 +75,8 @@ class App:
                                   env={**os.environ, 'POPUPMESSENGER_PROFILE': name, 'POPUPMESSENGER_LIVE': str(TMP), 'POPUPMESSENGER_AWAY_SECS': str(away), **env})
         PROC.append(self.p)
         self.until('return !!window.main && !!main.go', 60)
+        # Without a window manager (xvfb) no window ever has the focus.
+        self.js('document.hasFocus=()=>true; return 1')
 
     def js(self, code, wait=30):
         out, cmd = self.base.with_suffix('.out'), self.base.with_suffix('.cmd')
@@ -328,7 +330,7 @@ def update(exe, relay_exe, release, where=None):
     got = ''
     for _ in range(90):
         time.sleep(1)
-        got = version(exe)
+        got = version(exe, release)
         if got == want and running(exe):
             break
     check(got == want, f'the app is now {want}', got)
@@ -336,29 +338,18 @@ def update(exe, relay_exe, release, where=None):
     stop(exe)
 
 
-def version(exe):
+def version(exe, release):
     try:
         if WIN:
             return subprocess.run(['powershell', '-NoProfile', '-Command', f"(Get-Item '{exe}').VersionInfo.ProductVersion"], capture_output=True, text=True).stdout.strip()
         if MAC:
             return subprocess.run(['plutil', '-extract', 'CFBundleShortVersionString', 'raw', str(exe.parents[1] / 'Info.plist')], capture_output=True, text=True).stdout.strip()
 
-        return appimage_version(exe)
+        # An AppImage is one file: is it the new one?
+        new = json.loads((release / 'updates.json').read_text(encoding='utf-8'))
+        return new['version'] if hashlib.sha256(exe.read_bytes()).hexdigest() in [f['sha256'] for f in new['files'].values()] else 'another'
     except OSError:
         return ''
-
-
-def appimage_version(exe):
-    d = TMP / f'x{random.random()}'
-    d.mkdir()
-    subprocess.run([str(exe), '--appimage-extract', '*.desktop'], cwd=d, capture_output=True)
-    for p in d.rglob('*.desktop'):
-        for l in p.read_text().splitlines():
-            if l.startswith('X-AppImage-Version='):
-                shutil.rmtree(d, ignore_errors=True)
-                return l.split('=', 1)[1]
-    shutil.rmtree(d, ignore_errors=True)
-    return ''
 
 
 def running(exe):

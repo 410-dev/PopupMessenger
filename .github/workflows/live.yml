@@ -19,7 +19,7 @@ jobs:
         include:
           - { os: windows-latest, bundle: nsis, kind: windows-x64 }
           - { os: ubuntu-24.04, bundle: appimage, kind: linux-x64 }
-          - { os: macos-15, bundle: app, kind: macos-universal }
+          - { os: macos-15-intel, bundle: app, kind: macos-universal }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults: { run: { shell: bash } }
