@@ -5,7 +5,7 @@
 #   ./testflight.sh release    builds what is checked out and uploads it
 #   ./testflight.sh renew      uploads the last one again if it is due (--force: now)
 #   ./testflight.sh status
-#   ./testflight.sh install    has this Mac run `renew` every day (LaunchAgent)
+#   (the schedule is ShipYard's, an app on the Mac: shipyard status popupmessenger)
 #   --dry-run                  everything but the upload
 #
 # Everything it needs later is kept in $HOME_DIR, away from this repository: a copy of
@@ -78,25 +78,12 @@ renew)
   else say "FAILED, tried again tomorrow"; tell "다시 올리지 못했습니다. $((90 - days))일 뒤 앱이 만료됩니다. 기록: $HOME_DIR/last.log"; exit 1; fi
   ;;
 install)
-  cp "$SELF" "$HOME_DIR/testflight.sh.new"; chmod 755 "$HOME_DIR/testflight.sh.new"; mv "$HOME_DIR/testflight.sh.new" "$HOME_DIR/testflight.sh"
-  plist=$HOME/Library/LaunchAgents/$LABEL.plist
-  cat > "$plist" <<X
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>$LABEL</string>
-<key>ProgramArguments</key><array><string>/bin/zsh</string><string>$HOME_DIR/testflight.sh</string><string>renew</string></array>
-<key>StartCalendarInterval</key><dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>17</integer></dict>
-<key>StandardOutPath</key><string>$HOME_DIR/renew.log</string><key>StandardErrorPath</key><string>$HOME_DIR/renew.log</string>
-</dict></plist>
-X
-  launchctl bootout gui/$UID/$LABEL 2>/dev/null || true
-  launchctl bootstrap gui/$UID "$plist"; say "installed, every day at 13:17"
+  echo "ShipYard renews the builds now; a second schedule would upload twice: shipyard status popupmessenger"; exit 1
   ;;
 status)
   days=$(age)
   if (( days < 0 )); then echo "nothing uploaded yet"; else echo "last upload: build $(<"$HOME_DIR/number"), $days days ago; again in $((DUE_DAYS - days)) days"; fi
-  launchctl print gui/$UID/$LABEL >/dev/null 2>&1 && echo "runs every day" || echo "not installed"
+  launchctl print gui/$UID/$LABEL >/dev/null 2>&1 && echo "the old daily schedule is still installed" || echo "scheduled by ShipYard: shipyard status popupmessenger"
   ;;
 *) sed -n '2,20p' "$SELF"; exit 2 ;;
 esac
