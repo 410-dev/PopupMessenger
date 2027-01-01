@@ -75,6 +75,10 @@ const ICONS = {
   layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/>',
   device: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
   server: '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
+  film: '<rect x="2" y="5" width="14" height="14" rx="2"/><polygon points="23 7 16 12 23 17 23 7"/>',
+  play: '<polygon points="6 4 20 12 6 20 6 4" fill="currentColor"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
 };
 function ic(name, px = 18) {
@@ -143,12 +147,66 @@ function linkify(text) {
     out.push(text.slice(last, m.index));
     const href = url.href;
     const a = h('a', { title: href, role: 'link', tabindex: 0, onclick: () => invoke('open_url', { url: href }).catch((e) => { a.title = String(e); }) }, href);
+    a.href0 = href;
     out.push(a);
     last = m.index + raw.length;
   }
   out.push(text.slice(last));
   return out;
 }
+
+const blobB64 = (blob) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).slice(String(r.result).indexOf(',') + 1));
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(blob);
+});
+
+/** The pictures and files in a paste, or null if it is text (a spreadsheet's cells come
+    with a picture of themselves). */
+function pastedFiles(e) {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) return null;
+  // With files copied from a folder come their names.
+  const nfc = (s) => s.normalize('NFC');
+  const lines = e.clipboardData.getData('text/plain').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.every((l) => files.some((f) => nfc(f.name) === nfc(base(l))))) return null;
+  const d = new Date(), two = (n) => String(n).padStart(2, '0');
+  const now = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}.${two(d.getMinutes())}.${two(d.getSeconds())}`;
+  // Pictures that were never files are all called "image.png".
+  return files.map((f, i) => (f.name && !/^image\.\w+$/i.test(f.name) ? f
+    : new File([f], `붙여넣은 이미지 ${now}${files.length > 1 ? ` (${i + 1})` : ''}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\W.*/, '')}`, { type: f.type })));
+}
+/** Takes files pasted into a page. `add(files)` gets File objects; `native` (optional)
+    looks for them where the web view does not tell of them. */
+function onPaste(e, add, native) {
+  const files = pastedFiles(e);
+  if (files) { e.preventDefault(); add(files); } else if (native && !e.clipboardData?.files.length && !e.clipboardData?.getData('text/plain')) native();
+}
+
+/** Whether the user is at the page. After a while without a key, the mouse or a finger
+    they count as away: nothing is read then, and their phones are notified again. */
+const Use = {
+  away: false,
+  limit: 180000,
+  last: Date.now(),
+  told: 0,
+  watchers: new Set(),
+  seen() {
+    Use.last = Date.now();
+    if (Use.last - Use.told > 5000 || Use.away) { Use.told = Use.last; invoke('used').then((ms) => { if (ms) Use.limit = ms; }, () => {}); }
+    if (Use.away) Use.turn(false);
+  },
+  turn(away) { Use.away = away; Use.watchers.forEach((f) => f(away)); },
+  check() { if (!Use.away && Date.now() - Use.last >= Use.limit) Use.turn(true); },
+};
+for (const e of ['pointerdown', 'keydown', 'wheel', 'touchstart']) document.addEventListener(e, Use.seen, { capture: true, passive: true });
+{
+  // The page moving under a still mouse also makes these.
+  let at = '';
+  document.addEventListener('pointermove', (e) => { const now = `${e.screenX},${e.screenY}`; if (at && at !== now) Use.seen(); at = now; }, { capture: true, passive: true });
+}
+setInterval(Use.check, 1000);
 
 /** Enter while a Korean syllable is still being composed finishes the syllable only. */
 const composing = (e) => e.isComposing || e.keyCode === 229;

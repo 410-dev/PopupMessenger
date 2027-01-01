@@ -614,6 +614,10 @@ curl -s https://relay.example.com/api/v1/send -H "Authorization: Bearer $KEY" \
 - `kind`가 `sys`면 안내 메시지입니다: `body.sys`는 `create`, `invite`, `leave`, `rename`, `body.names`는 대상 이름.
 - `chat_delete` `{room, id}`: 내가 보낸 메시지를 모두에게서 지웁니다. 본문과 첨부는 서버에서 지워지고 `deleted: true`만 남습니다.
 - `chat_read` `{room, seq}`, `chat_typing` `{room}`.
+- `chat_extra` `{room, id, extra}` (`chat_extra` 기능): 보낸 뒤에 덧붙이는 내용. 그 메시지를 보낸 기기만 할 수 있고, 다시 보내면 바뀝니다(최대 256KB). 새 메시지가 아니라 변경이므로 `rev`만 커지고, `chat` 이벤트와 `since` 기록에 `extra`가 붙어 나옵니다. 방 목록의 `last`에는 없습니다.
+
+`extra`는 지금 링크 미리보기에 씁니다: `{ "enc": "none", "preview": { "url", "title", "desc", "site", "image": "data:image/jpeg;base64,…", "w", "h" } }`. 보낸 사람의 기기가 메시지를 보낸 뒤 만들어 보내므로 서버와 받는 사람은 그 사이트에 접속하지 않습니다. 사설망 주소는 만들지 않습니다. 받는 쪽은 `url`이 글 안에 있을 때만 보여 줍니다.
+`body.posters`(`{"<첨부 번호>": "data:image/jpeg;base64,…"}`, 하나에 48KB까지)는 동영상의 정지 화면입니다. 이미지 여러 장을 한 메시지로 보내면 받는 쪽은 한 묶음으로 그립니다.
 
 ### 11.3 기록
 
@@ -632,6 +636,7 @@ curl -s https://relay.example.com/api/v1/send -H "Authorization: Bearer $KEY" \
 
 - 방 키는 번호(`epoch`)가 붙은 무작위 32바이트입니다. `data`의 AAD는 `방|epoch|메시지 ID|보낸 계정|보낸 기기`입니다. 첨부는 메시지마다 만든 `fk`로 4.8과 같은 방식으로 암호화합니다. 방 이름의 AAD는 `방|epoch|name`입니다.
 - 기기마다 포장된 키는 `<포장한 기기의 공개키>.<base64>`입니다. crypto_box(키 ‖ `방|epoch`, 받는 기기 공개키, 포장한 기기 비밀키)이며, 받는 쪽은 이미 아는 기기라면 공개키가 같은지 확인합니다.
+- `extra`도 `{enc, epoch, nonce, data}`이며 그 메시지와 같은 `epoch`의 키를 씁니다. AAD는 메시지의 것 뒤에 `|extra`를 붙입니다.
 - `chat_key_put` `{room, epoch, create, keys: {기기: 포장}}`: `create`면 다음 번호의 키를 만듭니다(먼저 만든 쪽이 이기고, 나머지는 `epoch` 오류). 아니면 내가 가진 키를 다른 기기에 나눠 줍니다.
 - `chat_keys` `{room?}`: 내 기기 앞으로 온 키. `chat_missing`: 내가 가진 키가 없는 참여자 기기 목록. `chat_key_drop` `{room, epoch}`: 열 수 없는 키를 지우고 다시 받기.
 - 키가 없는 기기가 접속하면 서버가 다른 참여자에게 `chat_want`를 보내고, 접속해 있는 기기가 키를 나눠 줍니다. 새 기기와 초대된 사람이 이전 대화를 볼 수 있는 이유입니다. 아무도 접속해 있지 않으면 누군가 접속할 때까지 잠긴 메시지로 보입니다.
@@ -649,6 +654,17 @@ curl -s https://relay.example.com/api/v1/send -H "Authorization: Bearer $KEY" \
 
 서버에 자격 증명이 있을 때만 동작합니다(relay/README.md). 접속해 있지 않은 기기에 쪽지나 채팅이 오면 보냅니다. 방해금지 기기와 알림을 끈 방은 뺍니다.
 채팅 알림에는 보낸 사람 이름과 메시지 앞부분(200자, 글이 없으면 파일 이름)이 들어가며, 이 내용은 Google과 Apple을 거칩니다. 종단간 암호화 Tenancy는 서버가 내용을 읽을 수 없으므로 "새 메시지를 보냈습니다"로, 쪽지는 "쪽지를 보냈습니다"로만 알립니다.
+
+앱을 쓰고 있는 동안에는 휴대폰으로 채팅 푸시를 보내지 않습니다(`active` 기능).
+
+```json
+→ { "t": "active", "rid": "31", "on": true }   ← { "t": "ok", "rid": "31" }
+```
+
+- 데스크톱 앱이 창에서 키보드나 마우스 입력을 받으면 `on: true`를, 3분 동안 입력이 없으면 `on: false`를 보냅니다. 이 상태에서는 채팅을 읽음으로 표시하지도 않습니다.
+- 계정의 기기 하나라도 `on`이면 그 계정의 휴대폰에는 채팅을 보내지 않고 미뤄 둡니다. 모두 꺼지면, 그사이에 왔고 아직 읽지 않은 메시지를 방마다 알림 하나로 모아 보냅니다(최근 8개, 나머지는 개수). 이후에는 오는 대로 보냅니다.
+- `on`인 연결이 끊기면 15초 안에 다시 연결해 알리지 않는 한 꺼진 것으로 봅니다. 쪽지는 읽음 여부가 서버에 없으므로 미루지 않습니다.
+
 데이터 필드 `kind`(`note` | `chat`), `tenancy`, `room`으로 앱이 무엇을 열지 정합니다.
 
 ---
@@ -660,7 +676,7 @@ curl -s https://relay.example.com/api/v1/send -H "Authorization: Bearer $KEY" \
 ```json
 → { "t": "chat", "id": "<영문·숫자 8~64자>", "from": { …탐색 메타… }, "text": "…", "reply": { "id", "name", "text" }, "files": [ { "name", "size" } ] }
 ← { "t": "ok" }  (파일 바이트)  ← { "t": "done" }        // 이미 받은 id면 바로 done
-→ { "t": "chat_ctl", "from": { … }, "op": "read" | "typing" | "delete", "id": "<메시지 ID>" }   ← { "t": "ok" }
+→ { "t": "chat_ctl", "from": { … }, "op": "read" | "typing" | "delete" | "preview", "id": "<메시지 ID>" }   ← { "t": "ok" }
 ```
 
-`delete`는 그 기기가 보낸 메시지에만 적용합니다.
+`delete`와 `preview`(`preview`에 11.2의 미리보기)는 그 기기가 보낸 메시지에만 적용합니다. `chat`의 `posters`는 11.2와 같습니다.

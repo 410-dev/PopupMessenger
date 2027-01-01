@@ -37,6 +37,8 @@ pub struct Settings {
     pub tap: String,
     /// The tab the app opens on: "people", "chat", "notes" or "groups".
     pub start_tab: String,
+    /// Links sent in chats get a preview, which this phone makes.
+    pub link_preview: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +53,7 @@ impl Default for Settings {
             signature: String::new(),
             tap: "note".into(),
             start_tab: "people".into(),
+            link_preview: true,
         }
     }
 }

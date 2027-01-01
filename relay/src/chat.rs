@@ -29,6 +29,8 @@ pub const MAX_MEMBERS: usize = 200;
 const PAGE_BYTES: usize = 3 * 1024 * 1024;
 /// Longer bodies are left out of the room list's "last message".
 const LAST_BYTES: usize = 8 * 1024;
+/// What may be added to a message later.
+const EXTRA_BYTES: usize = 256 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
 const DAY: i64 = 86_400_000;
 
@@ -54,9 +56,9 @@ pub fn blob_dir(dir: &Path, id: &str) -> PathBuf {
 
 /// Handles a chat request on a control connection; `None` if `t` is not one.
 pub fn request(tn: &Tenant, me: &str, device: &str, t: &str, req: &Value) -> Option<R<Value>> {
-    const ALL: [&str; 16] = [
+    const ALL: [&str; 17] = [
         "rooms", "room_create", "room_invite", "room_leave", "room_rename", "room_mute", "room_alias", "room_clear", "chat_history", "chat_send",
-        "chat_read", "chat_typing", "chat_delete", "chat_keys", "chat_missing", "chat_key_put",
+        "chat_read", "chat_typing", "chat_delete", "chat_keys", "chat_missing", "chat_key_put", "chat_extra",
     ];
     if t != "chat_key_drop" && !ALL.contains(&t) {
         return None;
@@ -78,6 +80,7 @@ pub fn request(tn: &Tenant, me: &str, device: &str, t: &str, req: &Value) -> Opt
         "chat_read" => read(tn, me, req),
         "chat_typing" => typing(tn, me, device, req),
         "chat_delete" => delete(tn, me, req),
+        "chat_extra" => extra(tn, me, device, req),
         "chat_keys" => keys(tn, me, device, req),
         "chat_missing" => missing(tn, me, device),
         "chat_key_put" => key_put(tn, me, device, req),
@@ -107,19 +110,24 @@ fn name_of(c: &Connection, account: &str) -> String {
     store::display_name(c, account)
 }
 
-const MSG_COLS: &str = "id, seq, rev, kind, from_account, from_device, from_name, body, files, files_gone, created, deleted";
+const MSG_COLS: &str = "id, seq, rev, kind, from_account, from_device, from_name, body, files, files_gone, created, deleted, extra";
 
 fn msg_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
     let body: String = r.get(7)?;
     let files: String = r.get(8)?;
     let gone: bool = r.get(9)?;
-    Ok(json!({
+    let extra: String = r.get(12)?;
+    let mut m = json!({
         "id": r.get::<_, String>(0)?, "seq": r.get::<_, i64>(1)?, "rev": r.get::<_, i64>(2)?, "kind": r.get::<_, String>(3)?,
         "from": r.get::<_, String>(4)?, "from_device": r.get::<_, String>(5)?, "from_name": r.get::<_, String>(6)?,
         "body": serde_json::from_str::<Value>(&body).unwrap_or(json!({})),
         "files": relay::files_json(&files), "files_expired": gone,
         "ts": r.get::<_, i64>(10)?, "deleted": r.get::<_, bool>(11)?,
-    }))
+    });
+    if !extra.is_empty() {
+        m["extra"] = serde_json::from_str(&extra).unwrap_or_default();
+    }
+    Ok(m)
 }
 
 fn message(c: &Connection, id: &str) -> Option<Value> {
@@ -165,6 +173,9 @@ fn view(c: &Connection, room: &str, viewer: &str) -> Option<Value> {
         .ok()
         .flatten()
         .unwrap_or(Value::Null);
+    if let Some(l) = last.as_object_mut() {
+        l.remove("extra");
+    }
     if last["body"].to_string().len() > LAST_BYTES {
         last["body"] = json!({});
         last["long"] = json!(true);
@@ -530,7 +541,7 @@ fn history(tn: &Tenant, me: &str, req: &Value) -> R<Value> {
     let mut list: Vec<Value> = Vec::new();
     let (mut more, mut bytes) = (false, 0);
     for m in rows.filter_map(Result::ok) {
-        bytes += m["body"].to_string().len();
+        bytes += m["body"].to_string().len() + m.get("extra").map_or(0, |e| e.to_string().len());
         if list.len() as i64 == limit || (!list.is_empty() && bytes > PAGE_BYTES) {
             more = true;
             break;
@@ -587,7 +598,7 @@ fn delete(tn: &Tenant, me: &str, req: &Value) -> R<Value> {
         let rev = next_rev(&tx, room)?;
         let n = tx
             .execute(
-                "UPDATE chat SET body = '{}', files = '[]', bytes = 0, deleted = 1, rev = ?1
+                "UPDATE chat SET body = '{}', extra = '', files = '[]', bytes = 0, deleted = 1, rev = ?1
                  WHERE id = ?2 AND room = ?3 AND from_account = ?4 AND kind = 'msg' AND deleted = 0",
                 params![rev, id, room, me],
             )
@@ -599,6 +610,41 @@ fn delete(tn: &Tenant, me: &str, req: &Value) -> R<Value> {
         (member_ids(&db, room), message(&db, id))
     };
     let _ = std::fs::remove_dir_all(blob_dir(&tn.dir, id));
+    tell(tn, &members, &json!({ "t": "event", "e": "chat", "room": room, "msg": msg }), "");
+    Ok(json!({ "t": "ok" }))
+}
+
+/// Adds to one's own message what was not ready when it was sent (the preview of a link).
+/// Only the device that wrote it may: E2EE binds both to that device.
+fn extra(tn: &Tenant, me: &str, device: &str, req: &Value) -> R<Value> {
+    let (room, id, extra) = (str_of(req, "room"), str_of(req, "id"), &req["extra"]);
+    if !extra.is_object() {
+        return Err(perr("bad_request", "extra가 필요합니다"));
+    }
+    if extra["enc"].as_str().unwrap_or("none") == "none" && tn.settings().policy.encryption == Encryption::E2ee {
+        return Err(perr("policy", "이 서버는 종단간 암호화된 메시지만 받습니다"));
+    }
+    let s = extra.to_string();
+    if s.len() > EXTRA_BYTES {
+        return Err(perr("policy", "덧붙이는 내용이 너무 큽니다"));
+    }
+    let (members, msg) = {
+        let mut db = tn.db();
+        need_member(&db, room, me)?;
+        let tx = db.transaction().map_err(db_err)?;
+        let rev = next_rev(&tx, room)?;
+        let n = tx
+            .execute(
+                "UPDATE chat SET extra = ?1, rev = ?2 WHERE id = ?3 AND room = ?4 AND from_account = ?5 AND from_device = ?6 AND kind = 'msg' AND deleted = 0",
+                params![s, rev, id, room, me, device],
+            )
+            .map_err(db_err)?;
+        if n == 0 {
+            return Err(perr("not_found", "덧붙일 수 있는 메시지가 아닙니다")); // rolls back
+        }
+        tx.commit().map_err(db_err)?;
+        (member_ids(&db, room), message(&db, id))
+    };
     tell(tn, &members, &json!({ "t": "event", "e": "chat", "room": room, "msg": msg }), "");
     Ok(json!({ "t": "ok" }))
 }
@@ -814,7 +860,7 @@ fn commit(tn: &Tenant, me: &str, device: &str, d: &Draft) -> R<Value> {
         (member_ids(&db, &d.room), message(&db, &d.id), title)
     };
     tell(tn, &members, &json!({ "t": "event", "e": "chat", "room": d.room, "msg": msg }), "");
-    push::chat(tn, me, &d.room, &title, &serde_json::from_str(&d.body).unwrap_or_default());
+    push::chat(tn, me, &d.room, msg.as_ref().and_then(|m| m["seq"].as_i64()).unwrap_or(0), &title, &serde_json::from_str(&d.body).unwrap_or_default());
     Ok(json!({ "t": "chat_sent", "msg": msg }))
 }
 

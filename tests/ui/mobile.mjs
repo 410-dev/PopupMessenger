@@ -14,6 +14,7 @@ const tab = (n) => (p) => p.click(`nav.tabs button >> nth=${n}`);
 const then = (...fs) => async (p) => { for (const f of fs) { await f(p); await p.waitForTimeout(60); } };
 const click = (sel) => (p) => p.click(sel);
 const room = then(tab(1), click('.roomrow >> nth=0'), (p) => p.waitForSelector('.line'));
+const album = then(tab(1), click('.roomrow:has-text("최수진") >> nth=0'), (p) => p.waitForSelector('.line'), (p) => p.waitForTimeout(200));
 // The last message of someone else, pulled sideways.
 const swipe = async (p, by) => {
   const b = await p.locator('.line.first:not(.me) .bubble').last().boundingBox();
@@ -45,6 +46,14 @@ const CASES = [
   ['chat-me-typing', then(room, (p) => p.evaluate(() => window.__emit('chat-typing', { conn: 'c1', room: 'team', account: 'me' })), async (p) => { if (await p.locator('.dots').count()) throw new Error('shows my own typing'); }), USUAL],
   ['chat-picture', then(room, (p) => p.locator('.pic').first().scrollIntoViewIfNeeded(), async (p) => { if (!await p.evaluate(() => document.querySelector('.pic').naturalWidth)) throw new Error('no thumbnail'); }), USUAL],
   ['chat-direct', then(tab(1), click('.roomrow >> nth=2'), (p) => p.waitForSelector('.line')), ALL],
+  ['chat-album', then(album, (p) => p.locator('.grid').last().scrollIntoViewIfNeeded()), ALL, { album: true }],
+  ['chat-links', album, ALL, { album: true }],
+  ['chat-look-search', then(album, click('[aria-label="대화 검색"]'), (p) => p.fill('.look input', '이야기 1'), (p) => p.waitForSelector('.hit mark')), ALL, { album: true }],
+  ['chat-look-goto', then(album, click('[aria-label="대화 검색"]'), (p) => p.fill('.look input', '이야기 2'), (p) => p.waitForSelector('.hit mark'), click('.hit >> nth=-1'), (p) => p.waitForSelector('.line.flash')), USUAL, { album: true }],
+  ...[1, 2, 3].map((i) => [`chat-media-${i}`, then(album, click('[aria-label="채팅방 정보"]'), click('text=이미지, 비디오, 링크'), (p) => p.waitForTimeout(200), click(`.look-tabs button >> nth=${i - 1}`), (p) => p.waitForTimeout(250)), ALL, { album: true }]),
+  ['chat-video', then(album, click('[aria-label="채팅방 정보"]'), click('text=이미지, 비디오, 링크'), (p) => p.waitForTimeout(200), click('.look-tabs button >> nth=1'), click('.tile >> nth=0')), USUAL, { album: true }],
+  ['chat-viewer', then(album, (p) => p.locator('.grid').last().scrollIntoViewIfNeeded(), click('.grid >> nth=-1 >> .pic >> nth=1'), (p) => p.waitForSelector('.viewer')), ALL, { album: true }],
+  ['chat-find', then(tab(1), (p) => p.fill('#search', '배포'), (p) => p.waitForSelector('.hit')), ALL, { album: true }],
   ['chat-offline', room, USUAL, { conn: { state: 'connecting' }, down: true }],
   ['oled', null, USUAL, { theme: 'oled' }],
   ['oled-room', room, USUAL, { theme: 'oled' }],

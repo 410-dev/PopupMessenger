@@ -4,6 +4,9 @@
 //   dialog(title, body, {ok, danger, onok, cancel, wide})  a sheet with buttons; returns close()
 //   toast(text), pickFiles(limits) -> [{ref, name, size}], dropFile(f)
 //   viewing(conn, room) tells the app what is on screen (no notifications for it)
+//   takeFiles(files)    pasted File objects as what pickFiles gives
+//   pasteNative()       (optional) the same for what only the app can read
+//   still(f)            (optional) a still of a picked video
 //   touch               a phone: long press instead of hover, Enter makes a new line
 //   lan                 (computers) chats with LAN devices that use no relay of ours:
 //                       their contacts are contacts('lan')
@@ -99,6 +102,8 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   let lastSent = 0;
   let sentRead = 0;
   let was = null; // whether the connection was usable
+  let follow = true; // the newest message stays in view
+  let past = null; // an older part of the conversation is shown: {msgs, older, newer}
   let held = false; // a message is being swiped: do not redraw under the finger
   let late = false;
   const shots = new Map(); // "message/index" -> its <img>, kept so that redrawing does not flicker
@@ -111,14 +116,17 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   const head = h('div', { class: 'room-head' });
   const log = h('div', { class: 'log', role: 'log' });
   const typingEl = h('div', { class: 'line first writing', role: 'status' });
-  const jump = h('button', { type: 'button', class: 'jump', hidden: true, onclick: () => { stick(); } }, ic('down', 15), '최근 메시지로');
+  const jump = h('button', { type: 'button', class: 'jump', hidden: true, onclick: () => latest() }, ic('down', 15), '최근 메시지로');
   const refEl = h('div', { class: 'ref', hidden: true });
   const filesEl = h('div', { class: 'put', hidden: true });
   const ta = h('textarea', { rows: 1, placeholder: '메시지 입력', 'aria-label': '메시지 입력', value: drafts.get(key) || '', oninput: () => {
     drafts.set(key, ta.value);
     grow();
+    clearTimeout(ahead);
+    if (/https?:\/\//i.test(ta.value)) ahead = setTimeout(() => invoke('chat_link_ahead', { text: ta.value }).catch(() => {}), 900);
     if (ta.value && Date.now() - lastSent > 3000) { lastSent = Date.now(); call('chat_typing', { conn, room: id }).catch(() => {}); }
   } });
+  let ahead = 0;
   const go = h('button', { type: 'button', class: 'round go', title: '보내기', 'aria-label': '보내기', onclick: () => submit() }, ic('send', 19));
   const add = h('button', { type: 'button', class: 'round', title: '파일 첨부', 'aria-label': '파일 첨부', onclick: async () => addFiles(await ChatHost.pickFiles()) }, ic('clip', 19));
   const box = h('div', { class: 'box' }, refEl, filesEl, h('div', { class: 'bar1' }, add, ta, go));
@@ -130,7 +138,14 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   let laid = ''; // sizes when last at the end
   const sizes = () => `${log.clientHeight}/${log.scrollHeight}`;
-  const stick = () => { log.scrollTop = log.scrollHeight; laid = sizes(); jump.hidden = true; markRead(); };
+  const stick = () => { log.scrollTop = log.scrollHeight; laid = sizes(); jump.hidden = !past?.newer; markRead(); };
+  /** To the newest message, wherever the user was. */
+  function latest() {
+    past = null;
+    follow = true;
+    draw();
+    stick();
+  }
   const usable = () => { const c = Chat.conn(conn); return c && c.online && c.chat; };
 
   /** Changes the writing box; if that makes it higher or lower, it springs there. */
@@ -161,6 +176,8 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     go.disabled = !usable() || (!ta.value.trim() && !files.length);
   }
 
+  const at = { conn, id, el, room: () => room, goTo };
+  const info = () => roomInfo(conn, id, { search: () => openSearch(at), media: () => openMedia(at) });
   function drawHead() {
     if (!room) return;
     const n = room.members.length;
@@ -170,14 +187,14 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     el.classList.toggle('tall', tall());
     if (tall()) {
       const note = conn === LAN ? `${STATE[st] || ''} · 이 컴퓨터에만 저장` : null;
-      put(head, h('div', { class: 'ends' }, left), h('button', { type: 'button', class: 'whom', 'aria-label': `${roomTitle(room)} 정보`, title: note, onclick: () => roomInfo(conn, id) }, roomAvatar(room, 'big'),
+      put(head, h('div', { class: 'ends' }, left), h('button', { type: 'button', class: 'whom', 'aria-label': `${roomTitle(room)} 정보`, title: note, onclick: info }, roomAvatar(room, 'big'),
         h('span', { class: 'nm' }, c?.e2ee && ic('lock', 12), h('b', { class: 'cut' }, roomTitle(room)), room.kind === 'group' && h('span', { class: 'mu num' }, n), conn === LAN && h('span', { class: 'tag lan' }, 'LAN')),
-        c && !c.online && h('span', { class: 'mu wait' }, '서버에 연결하는 중…')), h('div', { class: 'ends' }, right, iconBtn('more', '채팅방 정보', () => roomInfo(conn, id), { px: ChatHost.touch ? 22 : 18 })));
+        c && !c.online && h('span', { class: 'mu wait' }, '서버에 연결하는 중…')), h('div', { class: 'ends' }, right, iconBtn('search', '대화 검색', () => openSearch(at), { px: ChatHost.touch ? 20 : 17, class: 'seek' }), iconBtn('more', '채팅방 정보', info, { px: ChatHost.touch ? 22 : 18 })));
       return grow();
     }
     put(head, left, roomAvatar(room), h('div', { class: 'who' }, h('b', { class: 'cut' }, roomTitle(room)), h('span', { class: 'cut' },
       c && !c.online ? '서버에 연결하는 중…' : [sub, c?.e2ee && '종단간 암호화'].filter(Boolean).join(' · '))),
-    right, iconBtn('more', '채팅방 정보', () => roomInfo(conn, id)));
+    right, iconBtn('search', '대화 검색', () => openSearch(at)), iconBtn('more', '채팅방 정보', info));
     grow();
   }
 
@@ -187,7 +204,7 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     if (!m.files_expired && isPicture(f) && !failed.has(k) && (!m.pending || f.thumb)) {
       if (!pictures.has(k) && f.thumb) pictures.set(k, f.thumb);
       const img = shots.get(k) || picture(k, m, i, f);
-      img.onclick = m.pending ? null : () => lookAt(m, f, i);
+      img.onclick = m.pending ? null : () => { const all = picturesOf(m); lookAt(at, all.map((x) => ({ m, i: x })), all.indexOf(i)); };
       return m.pending && !m.failed ? h('div', { class: 'sending' }, img, h('progress', { max: 1, value: p || 0 })) : img;
     }
     const act = async (action) => {
@@ -208,10 +225,33 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     const menu = ready && ChatHost.touch && (() => {
       const close = ChatHost.dialog(f.name, h('div', { class: 'menu' }, items.map(([i, t, g]) => h('button', { type: 'button', onclick: async () => { await close(); g(); } }, ic(i, 18), t))), {});
     });
-    return h('div', { class: 'fcard', role: menu ? 'button' : null, tabindex: menu ? 0 : null, onclick: menu || null }, ic('file', 20),
+    const card = h('div', { class: 'fcard', role: menu ? 'button' : null, tabindex: menu ? 0 : null, onclick: menu || null }, ic('file', 20),
       h('div', { class: 'i' }, h('b', { class: 'cut', title: f.name }, f.name),
         p != null ? h('progress', { max: 1, value: p }) : h('span', {}, m.files_expired ? '보관 기간이 지나 삭제됨' : size(f.size))),
       ready && !ChatHost.touch && items.map(([i, t, g]) => iconBtn(i, t, g)));
+    if (!f.poster || m.files_expired) return card;
+    return h('div', { class: 'clip' }, h('button', { type: 'button', class: 'still', 'aria-label': `${f.name} 재생`, disabled: !ready, onclick: () => act('open') }, h('img', { src: f.poster, alt: '' }), h('i', { class: 'play' }, ic('play', 22))), card);
+  }
+
+  /** The attachments: several pictures sent together are one block. */
+  function filesView(m) {
+    const many = m.files_expired || (m.pending && m.files.some((f) => isPicture(f) && !f.thumb)) ? [] : m.files.map((f, i) => i).filter((i) => isPicture(m.files[i]) && !failed.has(`${m.id}/${i}`));
+    if (many.length < 2) return m.files.map((f, i) => fileView(m, f, i));
+    const sending = m.pending && !m.failed;
+    const tiles = many.map((i) => { const v = fileView({ ...m, failed: true }, m.files[i], i); v.onclick = m.pending ? null : () => lookAt(at, many.map((x) => ({ m, i: x })), many.indexOf(i)); return v; });
+    const grid = h('div', { class: `grid n${many.length === 2 || many.length === 4 ? 2 : 3}${many.length % 3 === 1 && many.length > 4 ? ' one' : many.length % 3 === 2 && many.length > 4 ? ' two' : ''}`, role: 'group', 'aria-label': `사진 ${many.length}장` }, tiles);
+    return [sending ? h('div', { class: 'sending' }, grid, h('progress', { max: 1, value: progress.get(m.id) || 0 })) : grid,
+      m.files.map((f, i) => (many.includes(i) ? null : fileView(m, f, i)))];
+  }
+
+  /** What a link in the message leads to, made by the sender's device. */
+  function linkCard(m) {
+    const p = m.preview;
+    if (!p?.url || m.deleted || !linkify(m.text).some((x) => x.href0 === p.url)) return null;
+    const go = () => openUrl(p.url);
+    return h('div', { class: `lcard${p.image && p.w >= p.h * 1.3 ? ' big' : ''}`, role: 'link', tabindex: 0, title: p.url, onclick: go, onkeydown: (e) => { if (e.key === 'Enter') go(); } },
+      p.image && h('img', { src: p.image, alt: '', draggable: false, style: p.w && p.h ? `aspect-ratio: ${Math.max(1, Math.min(2.4, p.w / p.h))}` : null }),
+      h('div', { class: 'i' }, h('b', {}, p.title), p.desc && h('span', { class: 'd' }, p.desc), h('span', { class: 'cut s' }, p.site || new URL(p.url).hostname)));
   }
 
   /** The small copy of a picture. What cannot be shown becomes a card like other files. */
@@ -219,20 +259,11 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     const img = h('img', { class: 'pic wait', alt: f.name, title: f.name, draggable: false });
     const give = () => { shots.delete(k); pictures.delete(k); failed.add(k); draw(); };
     shots.set(k, img);
-    img.onload = () => { const end = wasEnd; img.classList.remove('wait'); if (end) stick(); };
+    img.onload = () => { img.classList.remove('wait'); if (follow) stick(); };
     img.onerror = give;
     if (pictures.has(k)) img.src = pictures.get(k);
     else call('chat_picture', { conn, room: id, id: m.id, idx: i, thumb: true }).then((u) => { pictures.set(k, u); img.src = u; }, give);
     return img;
-  }
-
-  function lookAt(m, f, i) {
-    const img = h('img', { class: 'full', src: pictures.get(`${m.id}/${i}`), alt: f.name });
-    ChatHost.dialog(f.name, img, { ok: '저장', wide: true, onok: async () => {
-      try { await call('chat_file', { conn, room: id, id: m.id, idx: i, action: 'save' }); ChatHost.toast('저장했습니다'); } catch (e) { ChatHost.toast(errText(e)); }
-    } });
-    // The small copy until the picture itself is there.
-    call('chat_picture', { conn, room: id, id: m.id, idx: i }).then((u) => { img.src = u; }, () => {});
   }
 
   const answer = (m) => {
@@ -241,11 +272,12 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     ta.focus();
   };
   const remove = (m) => ChatHost.dialog('메시지 삭제', h('p', {}, '모든 사람의 대화에서 지웁니다. 되돌릴 수 없습니다.'), { ok: '삭제', danger: true, onok: () =>
-    call('chat_delete', { conn, room: id, id: m.id }).catch((e) => ChatHost.toast(errText(e))) });
+    call('chat_delete', { conn, room: id, id: m.id }).then(() => { const x = past?.msgs.find((y) => y.id === m.id); if (x) { Object.assign(x, { deleted: true, text: '', files: [] }); draw(); } }).catch((e) => ChatHost.toast(errText(e))) });
   const copy = (m) => navigator.clipboard.writeText(m.text).then(() => ChatHost.toast('복사했습니다'), () => ChatHost.toast('복사하지 못했습니다'));
   const actions = (m) => [
     ['reply', '답장', () => answer(m)],
     m.text && ['copy', '복사', () => copy(m)],
+    picturesOf(m).length > 0 && ['save', picturesOf(m).length > 1 ? `사진 ${picturesOf(m).length}장 모두 저장` : '사진 저장', () => savePictures(at, m, picturesOf(m))],
     m.from === room.me && ['trash', '삭제', () => remove(m)],
   ].filter(Boolean);
 
@@ -256,8 +288,9 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     const body = m.deleted ? h('div', { class: 'bubble gone' }, '삭제된 메시지입니다')
       : m.locked ? h('div', { class: 'bubble gone' }, ic('lock', 13), ' 암호화된 메시지입니다. 내 다른 기기나 참여자가 접속하면 열립니다.')
         : [
+          linkCard(m),
           (m.text || m.reply) && h('div', { class: 'bubble' }, m.reply && h('span', { class: 'quote', onclick: () => jumpTo(m.reply.id) }, h('b', {}, m.reply.name), h('span', {}, m.reply.text)), linkify(m.text)),
-          m.files.map((f, i) => fileView(m, f, i)),
+          filesView(m),
         ];
     const meta = m.failed ? h('span', { class: 'er' }, '보내지 못함') : m.pending ? '보내는 중…' : [!m.deleted && unread > 0 && h('b', { title: `${unread}명이 아직 읽지 않았습니다` }, unread), tail && clock(m.ts)];
     const e = h('div', { class: `line${me ? ' me' : ''}${first ? ' first' : ''}`, 'data-id': m.id },
@@ -333,23 +366,78 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
 
   function jumpTo(mid) {
     const e = log.querySelector(`[data-id="${CSS.escape(mid)}"]`);
-    if (!e) return ChatHost.toast('이전 메시지를 더 불러오면 볼 수 있습니다');
+    if (!e) return goTo(mid);
+    follow = false;
     e.scrollIntoView({ block: 'center' });
     e.classList.add('flash');
     setTimeout(() => e.classList.remove('flash'), 1300);
+  }
+
+  /** Shows a message of any age, with what was said around it. */
+  async function goTo(mid) {
+    if (!past && msgs.some((m) => m.id === mid)) { draw(); return jumpTo(mid); }
+    try {
+      const r = await call('chat_around', { conn, room: id, id: mid, before: 30, after: 30 });
+      past = { msgs: r.msgs, older: r.older, newer: r.newer };
+      follow = false;
+      r.msgs.forEach((m) => known?.add(m.id));
+      draw();
+      if (r.msgs.some((m) => m.id === mid)) jumpTo(mid);
+    } catch (e) { ChatHost.toast(errText(e)); }
+  }
+  let turning = false;
+  /** The next part of the conversation while an older one is shown. */
+  async function turnPage(dir) {
+    const p = past;
+    if (turning || !p || !p[dir]) return;
+    turning = true;
+    try {
+      const old = dir === 'older';
+      const r = await call('chat_around', { conn, room: id, seq: old ? p.msgs[0].seq - 1 : p.msgs[p.msgs.length - 1].seq, before: old ? 50 : 0, after: old ? 0 : 50 });
+      if (past === p) {
+        r.msgs.forEach((m) => known?.add(m.id));
+        const top = log.scrollTop;
+        p.msgs = old ? [...r.msgs, ...p.msgs] : [...p.msgs, ...r.msgs];
+        p[dir] = r[dir];
+        draw();
+        if (!old) log.scrollTop = top;
+      }
+    } catch (e) { ChatHost.toast(errText(e)); }
+    turning = false;
+  }
+  /** What is on screen: the newest part, or an older one up to where the newest begins. */
+  function onShow() {
+    if (!past) return [...msgs, ...pending];
+    const now = new Map(msgs.map((m) => [m.seq, m]));
+    past.msgs = past.msgs.map((m) => now.get(m.seq) || m);
+    const last = past.msgs[past.msgs.length - 1]?.seq || 0;
+    return past.newer ? past.msgs : [...past.msgs, ...msgs.filter((m) => m.seq > last), ...pending];
+  }
+
+  /** The time goes beside a line of text, and below anything higher. */
+  function placeTimes() {
+    if (!log.clientHeight) return;
+    const lines = [...log.querySelectorAll('.line[data-id]')].map((e) => ({ e, meta: e.querySelector('.meta'), stack: e.querySelector('.stack') })).filter((x) => x.meta?.childNodes.length);
+    for (const x of lines) if (x.meta.parentNode !== x.e) x.stack.after(x.meta);
+    const one = lines.map((x) => x.stack.querySelector(':scope > .bubble')).find(Boolean);
+    if (!one) return;
+    const s = getComputedStyle(one);
+    const most = parseFloat(s.lineHeight) * 1.5 + parseFloat(s.paddingTop) + parseFloat(s.paddingBottom);
+    const tall = lines.filter((x) => { const k = [...x.stack.children].filter((c) => !c.classList.contains('name')); return k.length > 1 || (k[0]?.offsetHeight || 0) > most; });
+    for (const x of tall) x.stack.append(x.meta);
   }
 
   function draw() {
     if (!room || closed) return;
     if (held) { late = true; return; }
     late = false;
-    const end = atEnd();
+    const end = follow;
     const bottom = log.scrollHeight - log.scrollTop;
-    const all = [...msgs, ...pending];
+    const all = onShow();
     const out = [];
     if (error) out.push(h('div', { class: 'edge er' }, error));
     else if (!loaded) out.push(h('div', { class: 'edge' }, '불러오는 중…'));
-    else if (more) out.push(h('button', { type: 'button', class: 'edge link', onclick: older }, '이전 메시지 보기'));
+    else if (past ? past.older : more) out.push(h('button', { type: 'button', class: 'edge link', onclick: older }, '이전 메시지 보기'));
     else if (!all.length) out.push(h('div', { class: 'edge' }, '첫 메시지를 보내 보세요'));
     let prev = null;
     all.forEach((m, i) => {
@@ -368,8 +456,9 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     if (!known && loaded) known = new Set(all.map((m) => m.id));
     if (typingEl.childNodes.length) out.push(typingEl);
     put(log, out);
+    placeTimes();
     // Stay at the end, or keep what is being read where it is.
-    if (end) stick(); else { log.scrollTop = log.scrollHeight - bottom; jump.hidden = atEnd(); }
+    if (end) stick(); else { log.scrollTop = log.scrollHeight - bottom; jump.hidden = atEnd() && !past?.newer; }
   }
 
   function drawRef() {
@@ -390,7 +479,10 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   function addFiles(list) {
     const more = (list || []).filter((f) => !files.some((x) => x.ref === f.ref));
     files.push(...more);
-    for (const f of more) if (isPicture(f)) invoke('file_thumb', { ref: f.ref }).then((u) => { f.thumb = u; if (files.includes(f)) drawFiles(); }, () => {});
+    for (const f of more) {
+      if (isPicture(f)) invoke('file_thumb', { ref: f.ref }).then((u) => { f.thumb = u; if (files.includes(f)) drawFiles(); }, () => {});
+      else if (isVideo(f) && ChatHost.still) f.making = ChatHost.still(f).then((u) => { if (u) { f.thumb = f.poster = u; if (files.includes(f)) drawFiles(); } }, () => {});
+    }
     drawFiles();
     ta.focus();
   }
@@ -399,7 +491,10 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     m.failed = false;
     draw();
     try {
-      await call('chat_send', { msg: { conn, room: id, id: m.id, text: m.text, files: m.refs, reply: m.reply } });
+      // The stills of videos are usually there by now.
+      if (m.made) await Promise.race([m.made, new Promise((r) => setTimeout(r, 4000))]);
+      const posters = Object.fromEntries(m.picked.map((f, i) => [i, f.poster]).filter((x) => x[1]));
+      await call('chat_send', { msg: { conn, room: id, id: m.id, text: m.text, files: m.refs, reply: m.reply, posters } });
       pending = pending.filter((x) => x !== m);
       await reload();
     } catch (e) {
@@ -412,7 +507,10 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   function submit() {
     const text = ta.value.trim();
     if (go.disabled || (!text && !files.length)) return;
-    const m = { id: newId(), kind: 'msg', pending: true, from: room.me, from_name: '', seq: Infinity, ts: Date.now(), text, reply: ref, files: files.map((f) => ({ name: f.name, size: f.size || 0, thumb: f.thumb })), refs: files.map((f) => f.ref) };
+    const m = { id: newId(), kind: 'msg', pending: true, from: room.me, from_name: '', seq: Infinity, ts: Date.now(), text, reply: ref, files: files.map((f) => ({ name: f.name, size: f.size || 0, thumb: f.thumb, poster: f.poster })), refs: files.map((f) => f.ref), picked: files, made: Promise.all(files.map((f) => f.making)) };
+    clearTimeout(ahead);
+    past = null;
+    follow = true;
     pending.push(m);
     ta.value = '';
     drafts.delete(key);
@@ -434,34 +532,52 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
   }
   let loading = false;
   async function older() {
+    if (past) return turnPage('older');
     if (loading || !more || !usable()) return;
     loading = true;
     try { take(await call('chat_older', { conn, room: id })); draw(); } catch (e) { ChatHost.toast(errText(e)); }
     loading = false;
   }
 
-  const onScreen = () => !closed && el.isConnected && document.visibilityState === 'visible' && (ChatHost.touch || document.hasFocus());
+  const onScreen = () => !closed && !Use.away && el.isConnected && document.visibilityState === 'visible' && (ChatHost.touch || document.hasFocus());
   function markRead() {
     const last = msgs[msgs.length - 1]?.seq || 0;
-    if (!room || !onScreen() || !atEnd() || !usable() || last <= Math.max(room.read, sentRead)) return;
+    if (!room || !onScreen() || past?.newer || !atEnd() || !usable() || last <= Math.max(room.read, sentRead)) return;
     sentRead = last;
     call('chat_read', { conn, room: id, seq: last }).catch(() => { sentRead = 0; });
   }
   const look = () => { ChatHost.viewing(onScreen() ? conn : '', onScreen() ? id : ''); markRead(); };
 
-  log.addEventListener('scroll', () => { jump.hidden = atEnd(); if (atEnd()) markRead(); if (log.scrollTop < 80) older(); });
+  log.addEventListener('scroll', () => {
+    if (!log.clientHeight) return; // not on screen
+    const end = atEnd();
+    // Moved away from the end by the user, or only by a change of the layout?
+    if (end) { follow = !past?.newer; laid = sizes(); } else if (follow && laid !== sizes()) return stick(); else follow = false;
+    jump.hidden = end && !past?.newer;
+    if (end) markRead();
+    if (!follow && log.scrollTop < 80) older();
+    if (past?.newer && log.scrollHeight - log.scrollTop - log.clientHeight < 200) turnPage('newer');
+  });
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !composing(e) && !ChatHost.touch) { e.preventDefault(); submit(); }
     if (e.key === 'Escape' && ref) { e.stopPropagation(); ref = null; drawRef(); }
   });
+  el.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !el.querySelector('.look')) { e.preventDefault(); e.stopPropagation(); openSearch(at); } });
+  // Also without the cursor in the text, if the room is what is in front.
+  const paste = (e) => {
+    if (!el.isConnected || (e.target !== ta && (ChatHost.touch || e.target.closest?.('input, textarea') || el.querySelector('.look') || document.querySelector('.scrim')))) return;
+    onPaste(e, async (list) => { try { addFiles(await ChatHost.takeFiles(list)); } catch (x) { ChatHost.toast(errText(x)); } }, ChatHost.pasteNative && (async () => addFiles(await ChatHost.pasteNative())));
+  };
+  document.addEventListener('paste', paste);
   window.addEventListener('focus', look);
   window.addEventListener('blur', look);
-  document.addEventListener('visibilitychange', look);
+  const seen = () => { if (follow && document.visibilityState === 'visible') stick(); look(); };
+  document.addEventListener('visibilitychange', seen);
+  // Away: as if the room were not on screen. Back: what came meanwhile is read.
+  Use.watchers.add(look);
   // Opening the keyboard or resizing keeps the newest message in view.
-  let wasEnd = true;
-  // Moved away from the end by the user, or only by a change of the layout?
-  log.addEventListener('scroll', () => { if (atEnd()) { wasEnd = true; laid = sizes(); } else if (wasEnd && laid !== sizes()) stick(); else wasEnd = false; });
-  const ro = new ResizeObserver(() => { if (wasEnd) stick(); });
+  let wide = 0;
+  const ro = new ResizeObserver(() => { if (wide !== log.clientWidth) { wide = log.clientWidth; placeTimes(); } if (follow) stick(); });
   ro.observe(log);
 
   /** The page calls this after reloading `Chat`. */
@@ -512,21 +628,24 @@ function chatRoom(conn, id, { left, right = [] } = {}) {
     if (end) stick();
   }
 
-  const unwatch = Theme.watch(() => { const end = wasEnd; drawHead(); if (end && el.isConnected) stick(); });
+  const unwatch = Theme.watch(() => { drawHead(); if (follow && el.isConnected) stick(); });
   drawFiles();
-  open().then(() => { drawHead(); draw(); stick(); look(); });
+  const ready = open().then(() => { drawHead(); draw(); if (follow) stick(); look(); });
   requestAnimationFrame(grow);
   return {
-    el, conn, id, refresh, addFiles,
+    el, conn, id, refresh, addFiles, latest, goTo: async (mid) => { await ready; return goTo(mid); },
     focus: () => { if (!ChatHost.touch) ta.focus(); look(); },
     close: () => {
       closed = true;
       unwatch();
       ro.disconnect();
       un.forEach((p) => p.then((f) => f()));
+      document.removeEventListener('paste', paste);
       window.removeEventListener('focus', look);
       window.removeEventListener('blur', look);
-      document.removeEventListener('visibilitychange', look);
+      document.removeEventListener('visibilitychange', seen);
+      Use.watchers.delete(look);
+      clearTimeout(ahead);
       for (const f of files) ChatHost.dropFile?.(f);
       ChatHost.viewing('', '');
     },
@@ -635,7 +754,7 @@ function accountName(conn, now) {
 }
 
 /** Members and settings of a room. */
-function roomInfo(conn, id) {
+function roomInfo(conn, id, { search, media } = {}) {
   const r = Chat.room(conn, id);
   if (!r) return;
   const run = (p) => p.catch((e) => ChatHost.toast(errText(e)));
@@ -651,6 +770,7 @@ function roomInfo(conn, id) {
   };
   const close = ChatHost.dialog(roomTitle(r), h('div', { class: 'info' },
     h('div', { class: 'menu' },
+      media && act('image', '이미지, 비디오, 링크', media), search && act('search', '대화 검색', search),
       r.kind === 'group' && act('invite', '대화 상대 초대', invite), roomMenu(r).filter(Boolean).map(([i, t, f, c]) => act(i, t, f, c))),
     h('div', { class: 'sec' }, `참여자 ${r.members.length}명`),
     h('div', { class: 'picklist' }, r.members.map((m) => h('div', { class: 'row' }, avatar(memberName(m), known.find((c) => c.account === m.account)?.state || (m.account === r.me ? 'online' : 'off'), 'sm'),

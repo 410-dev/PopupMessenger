@@ -3,15 +3,19 @@
 //!
 //! The server keeps the messages. This side keeps the room list and the end of each
 //! opened room (`chat.json`), already decrypted, and follows changes by the room's `rev`.
+//! For searching and looking back all of it is also kept in history.rs, filled in the
+//! background (`index`).
 
 use crate::chat_host as host;
 use crate::e2ee;
+use crate::history::{self, Extent, History};
+use crate::preview;
 use crate::relay_io::*;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -22,6 +26,10 @@ use tokio::time::timeout;
 
 const ALG: &str = "room-xchacha20poly1305-v1";
 const PAGE: i64 = 50;
+/// Between two pages of old messages fetched for history.rs: no hurry, no load.
+const INDEX_PAUSE: Duration = Duration::from_millis(400);
+/// A still of a video, as sent with it.
+const POSTER_MAX: usize = 48 * 1024;
 /// Messages of a room kept on disk.
 const KEEP: usize = 60;
 /// Larger pictures are shown as files.
@@ -75,7 +83,7 @@ pub struct Msg {
     pub from_name: String,
     pub ts: i64,
     pub text: String,
-    /// {name, size}
+    /// {name, size, poster?}
     pub files: Vec<Value>,
     pub files_expired: bool,
     /// The message answered: {id, name, text}.
@@ -84,6 +92,9 @@ pub struct Msg {
     /// "create", "invite", "leave" or "rename", with the people it is about.
     pub sys: String,
     pub names: Vec<String>,
+    /// Of the first link in it (preview.rs); comes after the message.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub preview: Value,
     /// Waiting for the room key; `raw` is opened when it comes.
     pub locked: bool,
     #[serde(skip_serializing_if = "Value::is_null")]
@@ -103,6 +114,8 @@ pub struct Chat {
     sharing: tokio::sync::Mutex<()>,
     /// One sync at a time, so changes are applied in order.
     syncing: tokio::sync::Mutex<()>,
+    /// Connections whose history is being fetched; true: and something changed since.
+    indexing: Mutex<HashMap<String, bool>>,
 }
 
 impl Chat {
@@ -129,6 +142,10 @@ impl Chat {
 
 fn state(app: &AppHandle) -> tauri::State<'_, Chat> {
     app.state::<Chat>()
+}
+
+fn past(app: &AppHandle) -> tauri::State<'_, History> {
+    app.state::<History>()
 }
 
 /// Writes `chat.json` a moment later, once for many changes.
@@ -178,6 +195,11 @@ fn aad(room: &str, epoch: i64, id: &str, account: &str, device: &str) -> String 
     format!("{room}|{epoch}|{id}|{account}|{device}")
 }
 
+/// Of what is added to a message later.
+fn extra_aad(room: &str, epoch: i64, id: &str, account: &str, device: &str) -> String {
+    format!("{}|extra", aad(room, epoch, id, account, device))
+}
+
 fn key_ctx(room: &str, epoch: i64) -> String {
     format!("{room}|{epoch}")
 }
@@ -215,6 +237,19 @@ fn read_msg(st: &Chat, conn: &str, room: &str, m: &Value) -> Msg {
         out.raw = m.clone();
         return out;
     };
+    let extra = &m["extra"];
+    if extra.is_object() {
+        let p = if extra["enc"] == "none" {
+            Some(extra.clone())
+        } else {
+            let epoch = extra["epoch"].as_i64().unwrap_or(0);
+            st.key(conn, room, epoch).and_then(|k| {
+                let aad = extra_aad(room, epoch, &out.id, &out.from, m["from_device"].as_str().unwrap_or(""));
+                e2ee::open_json(&k, &aad, extra["nonce"].as_str()?, extra["data"].as_str()?)
+            })
+        };
+        out.preview = p.map(|p| preview::clean(&p["preview"])).unwrap_or_default();
+    }
     out.text = text(&p["text"]);
     out.fk = text(&p["fk"]);
     out.reply = p["reply"].clone();
@@ -231,8 +266,13 @@ fn read_msg(st: &Chat, conn: &str, room: &str, m: &Value) -> Msg {
         .enumerate()
         .map(|(i, f)| {
             let size = f["size"].as_u64().unwrap_or(0);
-            json!({ "name": names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("file{}", i + 1)),
-                    "size": if out.fk.is_empty() { size } else { e2ee::plain_len(size) } })
+            let mut v = json!({ "name": names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("file{}", i + 1)),
+                    "size": if out.fk.is_empty() { size } else { e2ee::plain_len(size) } });
+            let poster = preview::picture(&p["posters"][i.to_string()], POSTER_MAX);
+            if !poster.is_empty() {
+                v["poster"] = json!(poster);
+            }
+            v
         })
         .collect();
     out
@@ -309,6 +349,81 @@ pub async fn online(app: &AppHandle, conn: &str) {
         let _ = sync(app, conn, &room).await;
     }
     changed(app, conn, "");
+    index(app, conn);
+}
+
+/// Fetches what history.rs lacks of this connection's rooms, in the background: what
+/// changed first, then page after page of what is older. Each message is asked for once.
+fn index(app: &AppHandle, conn: &str) {
+    {
+        let st = state(app);
+        let mut busy = st.indexing.lock().unwrap();
+        if let Some(again) = busy.get_mut(conn) {
+            *again = true;
+            return;
+        }
+        busy.insert(conn.into(), false);
+    }
+    let (app, conn) = (app.clone(), conn.to_string());
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let days = host::policy(&app, &conn)["chat"]["text_days"].as_i64().unwrap_or(0);
+            if days > 0 {
+                past(&app).drop_before(&conn, host::now() - days * 86_400_000);
+            }
+            let mut rooms: Vec<(i64, String)> = {
+                let st = state(&app);
+                let rooms = st.rooms.lock().unwrap();
+                rooms.iter().filter(|r| r.conn == conn).map(|r| (-r.view["last"]["ts"].as_i64().unwrap_or(0), text(&r.view["id"]))).collect()
+            };
+            rooms.sort();
+            let mut whole = true;
+            for (_, room) in &rooms {
+                whole &= index_room(&app, &conn, room).await.is_ok();
+            }
+            let st = state(&app);
+            let mut busy = st.indexing.lock().unwrap();
+            // Offline: the next log-on goes on where this stopped.
+            if busy.get(&conn) != Some(&true) || !whole {
+                busy.remove(&conn);
+                return;
+            }
+            busy.insert(conn.clone(), false);
+        }
+    });
+}
+
+async fn index_room(app: &AppHandle, conn: &str, room: &str) -> R<()> {
+    loop {
+        let st = state(app);
+        let (rev, gone) = st.room(conn, room, |r| (r.view["rev"].as_i64().unwrap_or(0), r.gone())).ok_or("")?;
+        let have = past(app).extent(conn, room);
+        let mut req = json!({ "t": "chat_history", "room": room, "limit": 200 });
+        match have {
+            Some(e) if e.synced < rev => req["since"] = json!(e.synced),
+            Some(e) if e.done || e.low <= gone + 1 => return Ok(()),
+            Some(e) => {
+                tokio::time::sleep(INDEX_PAUSE).await;
+                req["before"] = json!(e.low);
+            }
+            None => {}
+        }
+        let r = ask(app, conn, req.clone()).await?;
+        let more = r["more"] == true;
+        let all: Vec<Msg> = r["list"].as_array().into_iter().flatten().map(|m| read_msg(&st, conn, room, m)).collect();
+        // Deleted here, or left, in the meantime.
+        let gone = st.room(conn, room, |r| r.gone()).ok_or("")?;
+        let keep: Vec<Msg> = all.iter().filter(|m| m.seq > gone).cloned().collect();
+        past(app).put(conn, room, &keep);
+        let low = all.iter().map(|m| m.seq).min();
+        let last = all.iter().map(|m| m.rev).max().unwrap_or(0);
+        let now = match have {
+            None => Extent { low: low.unwrap_or(0), synced: rev, done: !more },
+            Some(e) if !req["since"].is_null() => Extent { synced: if more { last } else { rev.max(last) }, ..past(app).extent(conn, room).unwrap_or(e) },
+            Some(e) => Extent { low: low.unwrap_or(0), done: !more, ..past(app).extent(conn, room).unwrap_or(e) },
+        };
+        past(app).set_extent(conn, room, now);
+    }
 }
 
 /// The room list again.
@@ -324,6 +439,7 @@ async fn refresh(app: &AppHandle, conn: &str) -> R<()> {
     };
     for r in &gone {
         drop_files(app, r);
+        past(app).drop_room(conn, r.view["id"].as_str().unwrap_or(""));
     }
     for v in list {
         set_view(&st, conn, v);
@@ -344,6 +460,7 @@ pub fn forget(app: &AppHandle, conn: &str) {
     for r in &gone {
         drop_files(app, r);
     }
+    past(app).drop_conn(conn);
     changed(app, conn, "");
 }
 
@@ -372,6 +489,7 @@ async fn sync(app: &AppHandle, conn: &str, room: &str) -> R<()> {
         for m in msgs.iter().filter(|m| m.deleted) {
             let _ = std::fs::remove_dir_all(cache_dir(app, &m.id));
         }
+        past(app).put(conn, room, &msgs);
         let more = r["more"] == true;
         st.room(conn, room, |r| {
             if first {
@@ -412,6 +530,10 @@ pub async fn event(app: &AppHandle, conn: &str, f: &Value) {
             if msg.deleted {
                 let _ = std::fs::remove_dir_all(cache_dir(app, &msg.id));
             }
+            past(app).put(conn, &room, std::slice::from_ref(&msg));
+            if !past(app).saw(conn, &room, msg.rev) {
+                index(app, conn);
+            }
             let mine = msg.from == host::account(app, conn);
             let fresh = msg.kind == "msg" && !msg.deleted && msg.seq == msg.rev;
             let found = st.room(conn, &room, |r| {
@@ -419,6 +541,9 @@ pub async fn event(app: &AppHandle, conn: &str, f: &Value) {
                 r.view["rev"] = json!(msg.rev.max(r.view["rev"].as_i64().unwrap_or(0)));
                 if msg.seq >= r.view["last"]["seq"].as_i64().unwrap_or(0) {
                     r.view["last"] = m.clone();
+                    if let Some(l) = r.view["last"].as_object_mut() {
+                        l.remove("extra"); // the list does not show it
+                    }
                 }
                 if fresh && !known {
                     if mine {
@@ -467,6 +592,7 @@ pub async fn event(app: &AppHandle, conn: &str, f: &Value) {
             if let Some(r) = gone {
                 drop_files(app, &r);
             }
+            past(app).drop_room(conn, &room);
             changed(app, conn, &room);
         }
         "room_cleared" => {
@@ -482,6 +608,7 @@ pub async fn event(app: &AppHandle, conn: &str, f: &Value) {
             if let Some(o) = old {
                 drop_files(app, &o);
             }
+            past(app).drop_until(conn, &room, upto);
             changed(app, conn, &room);
         }
         "chat_read" => {
@@ -557,6 +684,12 @@ async fn load_keys(app: &AppHandle, conn: &str, room: &str) {
                 put(r, m);
             }
         });
+    }
+    for (room, m) in past(app).locked(conn) {
+        let m = read_msg(&st, conn, &room, &m.raw);
+        if !m.locked {
+            past(app).put(conn, &room, &[m]);
+        }
     }
     changed(app, conn, room);
     changed(app, conn, "");
@@ -755,6 +888,7 @@ pub async fn chat_older(app: AppHandle, conn: String, room: String) -> R<Value> 
     if let Some(before) = before {
         let r = ask(&app, &conn, json!({ "t": "chat_history", "room": room, "before": before, "limit": PAGE })).await?;
         let msgs: Vec<Msg> = r["list"].as_array().into_iter().flatten().map(|m| read_msg(&st, &conn, &room, m)).collect();
+        past(&app).put(&conn, &room, &msgs);
         st.room(&conn, &room, |x| {
             x.more = false;
             for m in msgs {
@@ -827,6 +961,7 @@ pub async fn chat_clear(app: AppHandle, conn: String, room: String, everywhere: 
     });
     let old = old.ok_or("없는 채팅방입니다")?;
     drop_files(&app, &old);
+    past(&app).drop_until(&conn, &room, old.view["rev"].as_i64().unwrap_or(0));
     changed(&app, &conn, &room);
     let _ = ask(&app, &conn, json!({ "t": "chat_read", "room": room, "seq": old.view["rev"] })).await;
     Ok(())
@@ -873,6 +1008,66 @@ pub async fn chat_delete(app: AppHandle, conn: String, room: String, id: String)
     ask(&app, &conn, json!({ "t": "chat_delete", "room": room, "id": id })).await.map(|_| ())
 }
 
+// ---------------------------------------------------------------- commands: looking back
+
+/// Messages with all the words of `q`, the latest first, in one room or (both empty) in
+/// all; `before`: older than this time. Only what is on this device.
+#[tauri::command]
+pub async fn chat_search(app: AppHandle, conn: String, room: String, q: String, before: Option<i64>) -> Vec<Value> {
+    let known: HashSet<String> = host::conns(&app).into_iter().map(|c| c.0).collect();
+    let found = past(&app).search(&conn, &room, &q, before.unwrap_or(i64::MAX), 60);
+    found.iter().filter(|(c, ..)| known.contains(c)).map(|(c, r, m)| history::hit(c, r, m)).collect()
+}
+
+/// Messages around one, given by `id` or `seq`: {seq, msgs, older, newer}.
+#[tauri::command]
+pub async fn chat_around(app: AppHandle, conn: String, room: String, id: Option<String>, seq: Option<i64>, before: usize, after: usize) -> R<Value> {
+    let h = past(&app);
+    let seq = match id {
+        Some(id) => h.find(&conn, &room, &id).map(|m| m.seq).ok_or("이 기기에 아직 내려받지 않은 메시지입니다")?,
+        None => seq.unwrap_or(i64::MAX - 1),
+    };
+    let (msgs, older, newer) = h.around(&conn, &room, seq, before.min(200), after.min(200));
+    Ok(json!({ "seq": seq, "msgs": msgs.iter().map(shown).collect::<Vec<_>>(), "older": older, "newer": newer }))
+}
+
+/// Messages with pictures ("image"), videos ("video") or links ("link"), the latest first:
+/// {msgs, more, all}; `all`: the whole conversation is on this device.
+#[tauri::command]
+pub async fn chat_media(app: AppHandle, conn: String, room: String, kind: String, before: Option<i64>) -> Value {
+    const N: usize = 60;
+    let h = past(&app);
+    let mut msgs = h.media(&conn, &room, &kind, before.unwrap_or(i64::MAX), N + 1);
+    let more = msgs.len() > N;
+    msgs.truncate(N);
+    // The server drops attachments after a time.
+    let days = host::policy(&app, &conn)["chat"]["files_days"].as_i64().unwrap_or(0);
+    let oldest = if days > 0 && kind != "link" { host::now() - days * 86_400_000 } else { 0 };
+    let list: Vec<Value> = msgs.iter().filter(|m| m.ts >= oldest || cache_dir(&app, &m.id).is_dir()).map(shown).collect();
+    json!({ "msgs": list, "more": more, "all": h.extent(&conn, &room).is_some_and(|e| e.done) })
+}
+
+/// A link is being written: its preview is made meanwhile.
+#[tauri::command]
+pub async fn chat_link_ahead(app: AppHandle, text: String) {
+    if host::link_previews(&app) {
+        if let Some(u) = preview::links(&text).first() {
+            preview::get(u).await;
+        }
+    }
+}
+
+/// Saves several attachments of a message at once. Returns where (computers).
+#[tauri::command]
+pub async fn chat_save_all(app: AppHandle, conn: String, room: String, id: String, idxs: Vec<usize>) -> R<String> {
+    let mut paths = Vec::new();
+    for (n, idx) in idxs.iter().enumerate() {
+        paths.push(fetch(&app, &conn, &room, &id, *idx).await?);
+        let _ = app.emit("chat-progress", json!({ "id": format!("{id}/all"), "done": n + 1, "total": idxs.len() }));
+    }
+    host::save_files(&app, &paths).await
+}
+
 // ---------------------------------------------------------------- commands: messages
 
 #[derive(Deserialize)]
@@ -886,6 +1081,9 @@ pub struct Outgoing {
     files: Vec<String>,
     #[serde(default)]
     reply: Value,
+    /// Stills of the videos among the files: {index: data URL}.
+    #[serde(default)]
+    posters: Value,
 }
 
 #[tauri::command]
@@ -896,10 +1094,34 @@ pub async fn chat_send(app: AppHandle, msg: Outgoing) -> R<()> {
     let files = host::gather(&app, &msg.id, &msg.files).await?;
     let r = send(&app, &msg, &files.list).await;
     files.done(&app, r.is_ok());
-    r
+    let epoch = r?;
+    // The message does not wait for the preview of its link.
+    if let Some(url) = preview::links(&msg.text).into_iter().next().filter(|_| host::link_previews(&app) && host::has(&app, &msg.conn, "chat_extra")) {
+        tauri::async_runtime::spawn(async move {
+            if let Some(p) = preview::get(&url).await {
+                let _ = add_preview(&app, &msg, epoch, p).await;
+            }
+        });
+    }
+    Ok(())
 }
 
-async fn send(app: &AppHandle, msg: &Outgoing, files: &[(PathBuf, String, u64)]) -> R<()> {
+/// Adds a link's preview to a message sent before, under the key of that message.
+async fn add_preview(app: &AppHandle, msg: &Outgoing, epoch: i64, preview: Value) -> R<()> {
+    let plain = json!({ "preview": preview });
+    let extra = if epoch > 0 {
+        let key = state(app).key(&msg.conn, &msg.room, epoch).ok_or("")?;
+        let aad = extra_aad(&msg.room, epoch, &msg.id, &host::account(app, &msg.conn), &host::device(app));
+        let (nonce, data) = e2ee::seal_json(&key, &aad, &plain)?;
+        json!({ "enc": ALG, "epoch": epoch, "nonce": nonce, "data": data })
+    } else {
+        json!({ "enc": "none", "preview": plain["preview"] })
+    };
+    ask(app, &msg.conn, json!({ "t": "chat_extra", "room": msg.room, "id": msg.id, "extra": extra })).await.map(|_| ())
+}
+
+/// Returns the number of the key it went under (0: none).
+async fn send(app: &AppHandle, msg: &Outgoing, files: &[(PathBuf, String, u64)]) -> R<i64> {
     let (conn, room) = (&msg.conn, &msg.room);
     let secure = host::secure(app, conn);
     let policy = host::policy(app, conn);
@@ -913,6 +1135,9 @@ async fn send(app: &AppHandle, msg: &Outgoing, files: &[(PathBuf, String, u64)])
         return Err(format!("'{}' 파일이 서버 허용 크기({})를 넘습니다", f.1, host::human(max_size)));
     }
     let mut plain = json!({ "text": msg.text, "names": files.iter().map(|f| &f.1).collect::<Vec<_>>() });
+    if let Some(p) = posters(&msg.posters, files.len()) {
+        plain["posters"] = p;
+    }
     if msg.reply.is_object() {
         plain["reply"] = msg.reply.clone();
     }
@@ -922,9 +1147,11 @@ async fn send(app: &AppHandle, msg: &Outgoing, files: &[(PathBuf, String, u64)])
     }
     let sizes: Vec<Value> = files.iter().map(|f| json!({ "size": wire(f.2) })).collect();
     let mut answer = Value::Null;
+    let mut under = 0;
     for _ in 0..3 {
         let body = if secure {
             let (epoch, key) = sending_key(app, conn, room).await?;
+            under = epoch;
             let (nonce, data) = e2ee::seal_json(&key, &aad(room, epoch, &msg.id, &host::account(app, conn), &host::device(app)), &plain)?;
             json!({ "enc": ALG, "epoch": epoch, "nonce": nonce, "data": data })
         } else {
@@ -945,7 +1172,19 @@ async fn send(app: &AppHandle, msg: &Outgoing, files: &[(PathBuf, String, u64)])
     }
     // The server also tells us through an event; whichever comes first counts.
     event(app, conn, &json!({ "e": "chat", "room": room, "msg": answer["msg"] })).await;
-    Ok(())
+    Ok(under)
+}
+
+/// Stills of videos that are fit to be sent.
+pub fn posters(v: &Value, files: usize) -> Option<Value> {
+    let mut out = json!({});
+    for i in 0..files.min(20) {
+        let p = preview::picture(&v[i.to_string()], POSTER_MAX);
+        if !p.is_empty() {
+            out[i.to_string()] = json!(p);
+        }
+    }
+    out.as_object().is_some_and(|o| !o.is_empty()).then_some(out)
 }
 
 async fn send_files(app: &AppHandle, conn: &str, job: &str, mut req: Value, files: &[(PathBuf, String, u64)], fk: Option<&e2ee::Key>) -> R<Value> {
@@ -995,16 +1234,15 @@ fn cache_dir(app: &AppHandle, id: &str) -> PathBuf {
     host::dir(app).join("chat-files").join(if safe.is_empty() { "x".into() } else { safe })
 }
 
+/// A message among those loaded, or among all that are on this device.
+fn find(app: &AppHandle, conn: &str, room: &str, id: &str) -> Option<Msg> {
+    let near = state(app).room(conn, room, |r| r.msgs.iter().find(|m| m.id == id).cloned()).flatten();
+    near.or_else(|| past(app).find(conn, room, id))
+}
+
 /// An attachment on this device, downloaded the first time.
 async fn fetch(app: &AppHandle, conn: &str, room: &str, id: &str, idx: usize) -> R<PathBuf> {
-    let st = state(app);
-    let (name, fk) = st
-        .room(conn, room, |r| {
-            let m = r.msgs.iter().find(|m| m.id == id)?;
-            Some((text(&m.files.get(idx)?["name"]), m.fk.clone()))
-        })
-        .flatten()
-        .ok_or("첨부파일이 없습니다")?;
+    let (name, fk) = find(app, conn, room, id).and_then(|m| Some((text(&m.files.get(idx)?["name"]), m.fk))).ok_or("첨부파일이 없습니다")?;
     let dir = cache_dir(app, id).join(idx.to_string());
     let path = dir.join(host::sanitize(&name));
     if path.is_file() {
@@ -1069,19 +1307,39 @@ pub async fn chat_file(app: AppHandle, conn: String, room: String, id: String, i
 
 /// A picture as a data URL for the page; with `thumb` small enough for a bubble.
 #[tauri::command]
-pub async fn chat_picture(app: AppHandle, conn: String, room: String, id: String, idx: usize, thumb: Option<bool>) -> R<String> {
-    let size = state(&app)
-        .room(&conn, &room, |r| r.msgs.iter().find(|m| m.id == id).and_then(|m| m.files.get(idx)?["size"].as_u64()))
-        .flatten()
-        .ok_or("첨부파일이 없습니다")?;
+pub async fn chat_picture(app: AppHandle, conn: String, room: String, id: String, idx: usize, thumb: Option<bool>, tile: Option<bool>) -> R<String> {
+    let size = find(&app, &conn, &room, &id).and_then(|m| m.files.get(idx)?["size"].as_u64()).ok_or("첨부파일이 없습니다")?;
     if size > PICTURE_MAX {
         return Err("미리 보기에는 너무 큰 그림입니다".into());
     }
-    picture(&fetch(&app, &conn, &room, &id, idx).await?, thumb == Some(true)).await
+    picture(&fetch(&app, &conn, &room, &id, idx).await?, Size::of(thumb, tile)).await
 }
 
-/// A picture file as a data URL, scaled down for a bubble (`thumb`) or if it is large.
-pub async fn picture(p: &Path, thumb: bool) -> R<String> {
+/// How large a picture is wanted.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Size {
+    /// For looking at it.
+    Full,
+    /// For a bubble.
+    Thumb,
+    /// For a small square in the list of what was shared.
+    Tile,
+}
+
+impl Size {
+    pub fn of(thumb: Option<bool>, tile: Option<bool>) -> Self {
+        if tile == Some(true) {
+            Self::Tile
+        } else if thumb == Some(true) {
+            Self::Thumb
+        } else {
+            Self::Full
+        }
+    }
+}
+
+/// A picture file as a data URL, scaled down to the size wanted or if it is large.
+pub async fn picture(p: &Path, want: Size) -> R<String> {
     // Decoded pictures are big: a few at a time.
     static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let _turn = TURNS.acquire().await.map_err(|e| e.to_string())?;
@@ -1090,13 +1348,13 @@ pub async fn picture(p: &Path, thumb: bool) -> R<String> {
         if std::fs::metadata(&p).map_err(|e| e.to_string())?.len() > PICTURE_MAX {
             return Err("미리 보기에는 너무 큰 그림입니다".into());
         }
-        render(std::fs::read(&p).map_err(|e| e.to_string())?, thumb)
+        render(std::fs::read(&p).map_err(|e| e.to_string())?, want)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-fn render(b: Vec<u8>, thumb: bool) -> R<String> {
+fn render(b: Vec<u8>, want: Size) -> R<String> {
     use image::{DynamicImage, ImageDecoder, ImageReader};
     // By content, not by name.
     let mime = match b.as_slice() {
@@ -1112,13 +1370,24 @@ fn render(b: Vec<u8>, thumb: bool) -> R<String> {
     // Scaling would stop an animation.
     let keep = match mime {
         "image/heic" => true,
-        "image/gif" => b.len() <= 8 << 20,
-        _ => b.len() <= if thumb { 200 << 10 } else { 8 << 20 },
+        "image/gif" if want != Size::Tile => b.len() <= 8 << 20,
+        _ => {
+            b.len()
+                <= match want {
+                    Size::Full => 8 << 20,
+                    Size::Thumb => 200 << 10,
+                    Size::Tile => 40 << 10,
+                }
+        }
     };
     if keep {
         return Ok(as_is(&b));
     }
-    let max = if thumb { 960 } else { 2560 };
+    let max = match want {
+        Size::Full => 2560,
+        Size::Thumb => 960,
+        Size::Tile => 320,
+    };
     let small = || -> image::ImageResult<Vec<u8>> {
         let mut d = ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format()?.into_decoder()?;
         // How the camera was held.
@@ -1172,6 +1441,28 @@ mod tests {
     }
 
     #[test]
+    fn previews_open_with_their_message() {
+        let st = Chat::default();
+        let key: e2ee::Key = [3; 32];
+        st.keys.lock().unwrap().insert(("c".into(), "room".into(), 2), key);
+        let preview = json!({ "preview": { "url": "https://a.com/", "title": "A" } });
+        let seal = |aad: &str, v: &Value| {
+            let (nonce, data) = e2ee::seal_json(&key, aad, v).unwrap();
+            json!({ "enc": ALG, "epoch": 2, "nonce": nonce, "data": data })
+        };
+        let mut m = raw("m1", 4, seal(&aad("room", 2, "m1", "acc", "dev"), &json!({ "text": "https://a.com", "names": ["v.mp4"], "posters": { "0": "data:image/jpeg;base64,AA==" } })));
+        m["extra"] = seal(&extra_aad("room", 2, "m1", "acc", "dev"), &preview);
+        let open = read_msg(&st, "c", "room", &m);
+        assert_eq!((open.preview["title"].as_str(), open.files[0]["poster"].as_str()), (Some("A"), Some("data:image/jpeg;base64,AA==")));
+        // Another message's does not.
+        m["extra"] = seal(&extra_aad("room", 2, "m2", "acc", "dev"), &preview);
+        assert!(read_msg(&st, "c", "room", &m).preview.is_null());
+        let mut plain = raw("m3", 5, json!({ "enc": "none", "text": "x" }));
+        plain["extra"] = json!({ "enc": "none", "preview": preview["preview"] });
+        assert_eq!(read_msg(&st, "c", "room", &plain).preview["url"], "https://a.com/");
+    }
+
+    #[test]
     fn changes_find_their_place() {
         let st = Chat::default();
         let msg = |seq| read_msg(&st, "c", "r", &raw(&format!("m{seq}"), seq, json!({ "text": seq.to_string() })));
@@ -1202,11 +1493,11 @@ mod tests {
         // Exif: turned by 90 degrees.
         let exif = b"\xff\xe1\x00\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
         jpg.splice(2..2, exif.iter().copied());
-        let url = render(jpg, true).unwrap();
+        let url = render(jpg, Size::Thumb).unwrap();
         let b = B64.decode(url.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
         let i = image::load_from_memory(&b).unwrap();
         assert_eq!((i.width(), i.height()), (480, 960));
-        assert!(render(b"MZ not a picture".to_vec(), true).is_err());
-        assert!(render(b"\0\0\0\x18ftypheic....".to_vec(), true).unwrap().starts_with("data:image/heic"));
+        assert!(render(b"MZ not a picture".to_vec(), Size::Thumb).is_err());
+        assert!(render(b"\0\0\0\x18ftypheic....".to_vec(), Size::Thumb).unwrap().starts_with("data:image/heic"));
     }
 }

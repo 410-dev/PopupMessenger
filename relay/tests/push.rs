@@ -103,6 +103,48 @@ async fn closed_phones_are_told_through_fcm() {
         assert_eq!((m["token"].clone(), m["notification"]["title"].clone(), m["data"]["room"].clone()), (json!("tok"), json!("desk"), room.clone()));
         assert_eq!(m["notification"]["body"], "secret words");
     }
+    // While a computer of theirs is in use the phone is quiet; then it gets what is unread.
+    let n = || log.lock().unwrap().len();
+    let (mut p, _, _) = logon(&r, "phone").await;
+    let code = r.server.unmigrated().db().query_row("SELECT account FROM devices WHERE id = 'phone'", [], |x| x.get::<_, String>(0)).unwrap();
+    p.req(json!({ "t": "logout" })).await;
+    let (mut pc, _, _) = logon(&r, "second").await;
+    r.server.unmigrated().db().execute("UPDATE devices SET account = ?1 WHERE id = 'second'", [&code]).unwrap();
+    pc.req(json!({ "t": "logout" })).await;
+    let (mut pc, _, l2) = logon(&r, "second").await;
+    assert_eq!(l2["account"], json!(code));
+    assert_eq!(pc.req(json!({ "t": "active", "on": true })).await["t"], "ok");
+    let before = n();
+    a.req(say("held0001")).await;
+    let read = a.req(say("held0002")).await["msg"]["seq"].clone();
+    settle().await;
+    assert_eq!(n(), before, "in use on a computer");
+    pc.req(json!({ "t": "chat_read", "room": room, "seq": read })).await;
+    pc.req(json!({ "t": "active", "on": false })).await;
+    settle().await;
+    assert_eq!(n(), before, "all of it was read");
+    pc.req(json!({ "t": "active", "on": true })).await;
+    a.req(say("held0003")).await;
+    a.req(say("held0004")).await;
+    pc.req(json!({ "t": "active", "on": false })).await;
+    settle().await;
+    assert_eq!(n(), before + 1, "one for the room");
+    assert_eq!(log.lock().unwrap()[before]["message"]["notification"]["body"], "secret words\nsecret words");
+    a.req(say("held0005")).await;
+    settle().await;
+    assert_eq!(n(), before + 2, "away: as they come");
+    pc.req(json!({ "t": "active", "on": true })).await;
+    a.req(say("held0006")).await;
+    settle().await;
+    assert_eq!(n(), before + 2, "back again");
+    // Gone without a word: after a while it counts as away.
+    drop(pc);
+    tokio::time::sleep(Duration::from_secs(14)).await;
+    assert_eq!(n(), before + 2, "may come back");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(n(), before + 3);
+    log.lock().unwrap().truncate(1);
+
     // Muted rooms stay quiet; a token Google no longer knows is forgotten.
     let (mut p, _, _) = logon(&r, "phone").await;
     p.req(json!({ "t": "room_mute", "room": room, "on": true })).await;

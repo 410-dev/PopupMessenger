@@ -10,6 +10,10 @@
 //! A chat's notification shows what was written, so Google and Apple get the beginning of
 //! it. Not where messages are end-to-end encrypted (this server cannot read them), and not
 //! for notes: there they only learn that something arrived and who sent it.
+//!
+//! While someone uses the app on a computer (`Hub::is_active`) their phones are not pushed
+//! chats. What came meanwhile and is still unread when they stop is pushed then, one
+//! notification per room (`release`).
 
 use crate::store::now_ms;
 use crate::tenant::Tenant;
@@ -23,6 +27,10 @@ use std::time::Duration;
 
 /// Characters of a message in its notification.
 const PREVIEW: usize = 200;
+/// Messages listed in the notification of what came while the app was in use, and the
+/// characters of each.
+const HELD_LINES: usize = 8;
+const HELD_LINE: usize = 80;
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 
 struct Fcm {
@@ -146,7 +154,7 @@ impl Apns {
     }
 
     async fn send(&self, token: &str, n: &Note) -> Result<bool, String> {
-        let mut body = json!({ "aps": { "alert": { "title": n.title, "body": n.body }, "sound": "default", "thread-id": n.tag } });
+        let mut body = json!({ "aps": { "alert": { "title": n.title, "body": n.body }, "sound": "default", "thread-id": n.thread } });
         for (k, v) in n.data().as_object().into_iter().flatten() {
             body[k] = v.clone();
         }
@@ -216,8 +224,10 @@ struct Note {
     kind: &'static str,
     tenancy: String,
     room: String,
-    /// Later notifications of the same kind replace earlier ones.
+    /// Later notifications of the same kind replace earlier ones (Android).
     tag: String,
+    /// Shown together (iOS).
+    thread: String,
 }
 
 impl Note {
@@ -247,22 +257,118 @@ pub fn register(tn: &Tenant, device: &str, platform: &str, token: &str) -> Resul
 
 /// What a chat message says, shortened; without text the names of its files.
 fn preview(body: &Value) -> String {
-    let plain = body["enc"].as_str().unwrap_or("none") == "none";
     let text = body["text"].as_str().unwrap_or("").trim();
     let names: Vec<&str> = body["names"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let s = if text.is_empty() { names.join(", ") } else { text.to_string() };
-    if !plain || s.is_empty() {
+    if is_secret(body) || s.is_empty() {
         return "새 메시지를 보냈습니다".into();
     }
     // Google and Apple take 4 KB for everything.
     if s.chars().count() > PREVIEW { s.chars().take(PREVIEW).chain(['…']).collect() } else { s }
 }
 
-/// A chat message: to members' phones that are not connected, unless they muted the room.
-pub fn chat(tn: &Tenant, from: &str, room: &str, sender: &str, body: &Value) {
+fn is_secret(body: &Value) -> bool {
+    body["enc"].as_str().unwrap_or("none") != "none"
+}
+
+/// Title and text for messages (sender, body), the oldest first.
+fn digest(msgs: &[(String, Value)]) -> (String, String) {
+    let mut who: Vec<&str> = Vec::new();
+    for (n, _) in msgs {
+        if !who.contains(&n.as_str()) {
+            who.push(n);
+        }
+    }
+    let title = if who.len() > 2 { format!("{}, {} 외 {}명", who[0], who[1], who.len() - 2) } else { who.join(", ") };
+    if let [(_, body)] = msgs {
+        return (title, preview(body));
+    }
+    if msgs.iter().all(|m| is_secret(&m.1)) {
+        return (title, format!("새 메시지 {}개", msgs.len()));
+    }
+    let skipped = msgs.len().saturating_sub(HELD_LINES);
+    let mut lines = Vec::new();
+    if skipped > 0 {
+        lines.push(format!("이전 메시지 {skipped}개"));
+    }
+    for (name, body) in &msgs[skipped..] {
+        let text = preview(body).split_whitespace().collect::<Vec<_>>().join(" ");
+        let text: String = if text.chars().count() > HELD_LINE { text.chars().take(HELD_LINE).chain(['…']).collect() } else { text };
+        lines.push(if who.len() > 1 { format!("{name}: {text}") } else { text });
+    }
+    (title, lines.join("\n"))
+}
+
+/// The account's apps are no longer in use: its phones learn of what came meanwhile and
+/// was not read.
+pub fn release(tn: &Tenant, account: &str) {
+    let mut out: Vec<(String, Vec<(String, Value)>)> = Vec::new();
+    {
+        let c = tn.db();
+        let rooms: Vec<(String, i64)> = c
+            .prepare_cached("SELECT room, MAX(held, read + 1, cleared + 1) FROM room_members WHERE account = ?1 AND held > 0 AND muted = 0")
+            .and_then(|mut st| st.query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .unwrap_or_default();
+        let _ = c.execute("UPDATE room_members SET held = 0 WHERE account = ?1 AND held > 0", [account]);
+        for (room, first) in rooms {
+            let msgs: Vec<(String, Value)> = c
+                .prepare_cached(
+                    "SELECT from_name, body FROM chat WHERE room = ?1 AND seq >= ?2 AND kind = 'msg' AND deleted = 0 AND from_account != ?3 ORDER BY seq",
+                )
+                .and_then(|mut st| {
+                    st.query_map(params![room, first, account], |r| {
+                        Ok((r.get(0)?, serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default()))
+                    })?
+                    .collect()
+                })
+                .unwrap_or_default();
+            if !msgs.is_empty() {
+                out.push((room, msgs));
+            }
+        }
+    }
+    let sql = "SELECT p.device, p.platform, p.token FROM push_tokens p JOIN devices d ON d.id = p.device AND d.disabled = 0
+               WHERE d.account = ?1 AND COALESCE(json_extract(d.profile, '$.status'), '') != 'dnd'";
+    for (room, msgs) in out {
+        let (title, body) = digest(&msgs);
+        // Not replaced by the next message, which would hide the rest.
+        let note = Note { title, body, kind: "chat", tenancy: tn.id.clone(), tag: format!("held-{room}"), thread: format!("chat-{room}"), room };
+        dispatch(tn, sql, &[account], note, &[]);
+    }
+}
+
+/// Held for people who did not come back after this server was restarted.
+pub fn release_all(tn: &Tenant) {
+    let held: Vec<String> = tn
+        .db()
+        .prepare_cached("SELECT DISTINCT account FROM room_members WHERE held > 0")
+        .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    for a in held.iter().filter(|a| !tn.hub.is_active(a)) {
+        release(tn, a);
+    }
+}
+
+/// A chat message: to members' phones that are not connected, unless they muted the room
+/// or are using the app on another device.
+pub fn chat(tn: &Tenant, from: &str, room: &str, seq: i64, sender: &str, body: &Value) {
+    let busy: Vec<String> = {
+        // Under the database lock: whoever stops using the app right now is released after this.
+        let c = tn.db();
+        let members: Vec<String> = c
+            .prepare_cached("SELECT account FROM room_members WHERE room = ?1 AND account != ?2")
+            .and_then(|mut st| st.query_map([room, from], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        let busy: Vec<String> = members.into_iter().filter(|a| tn.hub.is_active(a)).collect();
+        for a in &busy {
+            let _ = c.execute("UPDATE room_members SET held = ?1 WHERE room = ?2 AND account = ?3 AND held = 0", params![seq, room, a]);
+        }
+        busy
+    };
     let sql = "SELECT p.device, p.platform, p.token FROM push_tokens p JOIN devices d ON d.id = p.device AND d.disabled = 0
                JOIN room_members m ON m.account = d.account AND m.room = ?1 AND m.muted = 0
-               WHERE d.account != ?2 AND COALESCE(json_extract(d.profile, '$.status'), '') != 'dnd'";
+               WHERE d.account != ?2 AND d.account NOT IN (SELECT value FROM json_each(?3))
+               AND COALESCE(json_extract(d.profile, '$.status'), '') != 'dnd'";
     let note = Note {
         title: sender.to_string(),
         body: preview(body),
@@ -270,8 +376,9 @@ pub fn chat(tn: &Tenant, from: &str, room: &str, sender: &str, body: &Value) {
         tenancy: tn.id.clone(),
         room: room.to_string(),
         tag: format!("chat-{room}"),
+        thread: format!("chat-{room}"),
     };
-    dispatch(tn, sql, &[room, from], note, &[]);
+    dispatch(tn, sql, &[room, from, &json!(busy).to_string()], note, &[]);
 }
 
 /// A note, for the devices it was stored for.
@@ -285,6 +392,7 @@ pub fn note(tn: &Tenant, sender: &str, devices: &[String]) {
         tenancy: tn.id.clone(),
         room: String::new(),
         tag: "note".into(),
+        thread: "note".into(),
     };
     if !devices.is_empty() {
         dispatch(tn, sql, &[], n, devices);
@@ -346,6 +454,20 @@ mod tests {
         assert_eq!(preview(&json!({ "enc": "room-xchacha20poly1305-v1", "data": "…", "text": "leak" })), none);
         let long = preview(&json!({ "text": "가".repeat(5000) }));
         assert_eq!(long.chars().count(), PREVIEW + 1);
+    }
+
+    #[test]
+    fn what_was_held_is_one_notification() {
+        let m = |who: &str, text: &str| (who.to_string(), json!({ "enc": "none", "text": text }));
+        assert_eq!(digest(&[m("김", "하나")]), ("김".into(), "하나".into()));
+        assert_eq!(digest(&[m("김", "하나"), m("김", "둘\n셋")]), ("김".into(), "하나\n둘 셋".into()));
+        assert_eq!(digest(&[m("김", "하나"), m("이", "둘")]), ("김, 이".into(), "김: 하나\n이: 둘".into()));
+        let many: Vec<_> = (0..40).map(|i| m(["김", "이", "박"][i % 3], &"가".repeat(500))).collect();
+        let (title, body) = digest(&many);
+        assert_eq!(title, "김, 이 외 1명");
+        assert!(body.starts_with("이전 메시지 32개\n") && body.lines().count() == 9 && body.len() < 3000, "{}", body.len());
+        let secret = ("김".to_string(), json!({ "enc": "x", "text": "leak" }));
+        assert_eq!(digest(&[secret.clone(), secret]).1, "새 메시지 2개");
     }
 
     #[test]

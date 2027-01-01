@@ -51,6 +51,15 @@ pub fn supported(app: &AppHandle, conn: &str) -> bool {
     link(app, conn).is_some_and(|l| l.cfg.lock().unwrap().has("chat")) && policy(app, conn)["chat"]["enabled"] != false
 }
 
+pub fn has(app: &AppHandle, conn: &str, feature: &str) -> bool {
+    link(app, conn).is_some_and(|l| l.cfg.lock().unwrap().has(feature))
+}
+
+/// The user lets this device make previews of the links they send.
+pub fn link_previews(app: &AppHandle) -> bool {
+    app.state::<AppState>().settings.lock().unwrap().link_preview
+}
+
 pub fn secure(app: &AppHandle, conn: &str) -> bool {
     policy(app, conn)["encryption"] == "e2ee"
 }
@@ -130,6 +139,23 @@ pub async fn use_file(app: &AppHandle, p: &Path, action: &str) -> Result<String,
         app.opener().open_path(p.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())?;
         return Ok(p.to_string_lossy().into_owned());
     }
+    let fin = save(app, p).await?;
+    let _ = app.opener().reveal_item_in_dir(&fin);
+    Ok(fin.to_string_lossy().into_owned())
+}
+
+/// Copies among the received files, and shows them in their folder. Returns the folder.
+pub async fn save_files(app: &AppHandle, paths: &[PathBuf]) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let mut saved = Vec::new();
+    for p in paths {
+        saved.push(save(app, p).await?);
+    }
+    let _ = app.opener().reveal_items_in_dir(&saved);
+    Ok(saved.first().and_then(|p| p.parent()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
+async fn save(app: &AppHandle, p: &Path) -> Result<PathBuf, String> {
     let (_, _, dir, _) = app.state::<AppState>().limits();
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (tmp, fin) = net::reserve_path(&dir, &name).ok_or("저장할 수 없습니다. 저장 위치를 확인하세요")?;
@@ -138,8 +164,7 @@ pub async fn use_file(app: &AppHandle, p: &Path, action: &str) -> Result<String,
         return Err(e.to_string());
     }
     std::fs::rename(&tmp, &fin).map_err(|e| e.to_string())?;
-    let _ = app.opener().reveal_item_in_dir(&fin);
-    Ok(fin.to_string_lossy().into_owned())
+    Ok(fin)
 }
 
 /// Someone wrote: a notification, unless the room is being looked at.

@@ -726,12 +726,28 @@ async fn session(app: &AppHandle, link: &Arc<Link>) -> Stop {
         });
     }
 
+    // Read apart from the loop below: a frame half read when something else happens there
+    // would be lost, and the connection with it.
+    let (got, mut frames) = mpsc::channel::<Result<Value, String>>(16);
+    let reader = tauri::async_runtime::spawn(async move {
+        loop {
+            let f = read_frame(&mut rd, PING_EVERY * 3).await;
+            let end = f.is_err();
+            if got.send(f).await.is_err() || end {
+                break;
+            }
+        }
+    });
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
+    // While the app is in use here, the server does not push to the user's phones.
+    let mut look = tokio::time::interval(Duration::from_secs(1));
+    let tells = link.cfg.lock().unwrap().has("active");
+    let mut told = false;
     let stop = loop {
         tokio::select! {
-            f = read_frame(&mut rd, PING_EVERY * 3) => {
-                let f = match f { Ok(f) => f, Err(e) => break Stop::Net(e) };
+            f = frames.recv() => {
+                let f = match f { Some(Ok(f)) => f, Some(Err(e)) => break Stop::Net(e), None => break Stop::Net("서버 연결이 끊어졌습니다".into()) };
                 if f["t"] == "event" {
                     let event = f["e"].as_str().unwrap_or("").to_string();
                     match event.as_str() {
@@ -765,6 +781,13 @@ async fn session(app: &AppHandle, link: &Arc<Link>) -> Stop {
             _ = ping.tick() => {
                 let _ = tx.send(json!({ "t": "ping", "rid": "p" }));
             }
+            _ = async { tokio::select! { _ = look.tick() => {}, _ = st.back.notified() => {} } }, if tells => {
+                let now = st.in_use();
+                if now != told {
+                    told = now;
+                    let _ = tx.send(json!({ "t": "active", "rid": "ac", "on": now }));
+                }
+            }
             _ = link.profile.notified() => {
                 let _ = tx.send(json!({ "t": "profile", "rid": "pr", "profile": profile(&st.my_meta()) }));
             }
@@ -777,6 +800,7 @@ async fn session(app: &AppHandle, link: &Arc<Link>) -> Stop {
     drop(tx);
     *link.out.lock().unwrap() = None;
     writer.abort();
+    reader.abort();
     stop
 }
 

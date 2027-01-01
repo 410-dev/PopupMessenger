@@ -1604,6 +1604,18 @@ async fn chat_rooms_keep_history_on_the_server() {
     let p1l = p1["list"].as_array().unwrap();
     assert!(p1["more"] == true && p1l.len() == 2 && p1l[0]["seq"].as_i64() < p1l[1]["seq"].as_i64());
 
+    // Adding to a message later: only one's own. It is a change, not a new message.
+    let more = json!({ "t": "chat_extra", "room": room, "id": "msg00001", "extra": { "enc": "none", "preview": { "title": "T" } } });
+    assert_eq!(b.req(more.clone()).await["code"], "not_found");
+    assert_eq!(a.req(more.clone()).await["t"], "ok");
+    let mut big = more;
+    big["extra"]["x"] = json!("x".repeat(300_000));
+    assert_eq!(a.req(big).await["code"], "policy");
+    let h = b.req(json!({ "t": "chat_history", "room": room })).await;
+    let m = h["list"].as_array().unwrap().iter().find(|m| m["id"] == "msg00001").unwrap().clone();
+    assert!(m["extra"]["preview"]["title"] == "T" && m["seq"] == sent["msg"]["seq"] && m["rev"].as_i64() > m["seq"].as_i64(), "{m}");
+    assert_eq!(mine(&b.req(json!({ "t": "rooms" })).await, &room).unwrap()["unread"], 1, "only the file");
+
     // Taking a message back: only one's own; it shows up as a change, without its content.
     let rev = mine(&c.req(json!({ "t": "rooms" })).await, &room).unwrap()["rev"].clone();
     assert_eq!(b.req(json!({ "t": "chat_delete", "room": room, "id": "msg00003" })).await["code"], "not_found");

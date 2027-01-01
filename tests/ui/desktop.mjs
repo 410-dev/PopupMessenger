@@ -12,6 +12,10 @@ const MAIN = [[440, 780], [940, 660], [360, 420]];
 const tab = (t) => ({ v: 'main', tab: t });
 const click = (sel) => (p) => p.click(sel);
 const room = async (p) => { await p.click('.roomrow'); await p.waitForSelector('.line'); await p.waitForTimeout(150); };
+const album = async (p) => { await p.click('.roomrow:has-text("최수진") >> nth=0'); await p.waitForSelector('.line'); await p.waitForTimeout(250); };
+const atEnd = (p) => p.evaluate(() => { const l = document.querySelector('.log'); return l.scrollHeight - l.clientHeight - l.scrollTop < 2; });
+const mustBeAtEnd = async (p, when) => { if (!await atEnd(p)) throw new Error(`not at the newest message: ${when}`); };
+const reads = (p) => p.evaluate(() => window.__calls.filter((c) => c[0] === 'chat_read').map((c) => c[1].seq).pop() || 0);
 const step = async (p, n) => {
   await p.fill('input >> nth=0', 'https://relay.example.com'); await p.fill('input >> nth=1', 'ssk'); await p.click('.primary');
   if (n > 1) await p.click('.bar .primary');
@@ -32,6 +36,86 @@ const CASES = [
   ['chat-typing', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.evaluate(() => window.__emit('chat-typing', { conn: 'c1', room: 'team', account: 'kim' })); await p.waitForSelector('.dots'); }],
   ['chat-reply', tab('chat'), [[700, 520]], async (p) => { await room(p); await p.hover('.line.first:not(.me) >> nth=-1'); await p.click('.line:hover .acts button >> nth=0'); await p.click('[aria-label="파일 첨부"]'); await p.waitForSelector('.fchip img'); }],
   ['chat-nopicture', tab('chat'), [[700, 520]], room, { nopic: true }],
+  // Opening a room shows the newest message, also after having scrolled up and been elsewhere.
+  ['chat-newest', tab('chat'), MAIN, async (p) => {
+    await album(p); await mustBeAtEnd(p, 'opened');
+    await p.hover('.log'); await p.mouse.wheel(0, -700); await p.waitForTimeout(150);
+    if (await atEnd(p)) throw new Error('did not scroll');
+    await p.click('.tabs button >> nth=0'); await p.waitForTimeout(80); await p.click('.tabs button >> nth=1'); await p.waitForTimeout(250);
+    await mustBeAtEnd(p, 'back from another tab');
+    await p.click('.tabs button >> nth=0'); await p.evaluate(() => window.__say('album', 'choi', '새 메시지\n두 줄')); await p.waitForTimeout(100); await p.click('.tabs button >> nth=1'); await p.waitForTimeout(250);
+    await mustBeAtEnd(p, 'a message came meanwhile');
+  }, { album: true }],
+  // The time: beside one line, below anything higher, once for messages of the same minute.
+  ['chat-times', tab('chat'), MAIN, async (p) => {
+    await album(p);
+    const bad = await p.evaluate(() => [...document.querySelectorAll('.line[data-id]')].filter((l) => l.querySelector('.meta').textContent).filter((l) => {
+      const m = l.querySelector('.meta').getBoundingClientRect(), all = [...l.querySelectorAll('.stack > :not(.meta, .name)')], k = all.at(-1).getBoundingClientRect();
+      const tall = all.length > 1 || k.height > 45;
+      return tall ? m.top < k.bottom - 1 : Math.abs(m.bottom - k.bottom) > 6 || (m.left < k.right && m.right > k.left);
+    }).map((l) => l.textContent.slice(0, 30)));
+    if (bad.length) throw new Error(`time in the wrong place: ${bad}`);
+    const two = await p.evaluate(() => [...document.querySelectorAll('.line.me .meta')].slice(-2).map((m) => m.textContent));
+    if (two[0] || !two[1]) throw new Error(`times of one minute: ${two}`);
+  }, { album: true }],
+  // Nobody at the computer: nothing is read; someone is again: all of it.
+  ['chat-away', tab('chat'), [[700, 520]], async (p) => {
+    await album(p);
+    await p.evaluate(() => { Use.limit = 1200; }); await p.waitForTimeout(3000);
+    const seq = await p.evaluate(() => window.__say('album', 'choi', '자리에 있나요?')); await p.waitForTimeout(200);
+    if (await reads(p) >= seq) throw new Error('read while away');
+    if ((await p.evaluate(() => window.__calls.filter((c) => c[0] === 'chat_viewing').pop()))[1].room) throw new Error('counts as on screen while away');
+    await p.mouse.move(300, 300); await p.mouse.move(320, 320); await p.waitForTimeout(200);
+    if (await reads(p) !== seq) throw new Error('not read when back');
+  }, { album: true }],
+  ['chat-paste', tab('chat'), [[700, 520]], async (p) => {
+    await album(p);
+    const paste = (sel, types) => p.evaluate(([s, t]) => { const d = new DataTransfer(); for (const [k, v] of Object.entries(t)) if (k === 'text') d.setData('text/plain', v); else d.items.add(new File(['x'.repeat(50)], k, { type: v })); return !document.querySelector(s).dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); }, [sel, types]);
+    const chips = async () => { await p.waitForTimeout(80); return p.locator('.fchip').count(); };
+    if (!await paste('.write textarea', { 'image.png': 'image/png' }) || await chips() !== 1) throw new Error('a picture is not attached');
+    if (!(await p.textContent('.fchip')).includes('붙여넣은 이미지')) throw new Error('name');
+    await paste('.log', { 'image.png': 'image/png' }); if (await chips() !== 2) throw new Error('without the cursor in the text');
+    await paste('.write textarea', { 'a.pdf': 'application/pdf', text: 'a.pdf' }); if (await chips() !== 3) throw new Error('a copied file');
+    if (await paste('.write textarea', { 'image.png': 'image/png', text: '셀 1\t셀 2' }) || await chips() !== 3) throw new Error('cells of a table are text');
+    if (await paste('.write textarea', { text: '그냥 글' }) || await chips() !== 3) throw new Error('text');
+    await paste('.write textarea', {}); if (await chips() !== 4) throw new Error('what only the app can read');
+  }, { album: true, native: true }],
+  ['compose-paste', { v: 'compose', to: ['k1'], files: [], reply: null }, [[480, 480]], async (p) => {
+    await p.evaluate(() => { const d = new DataTransfer(); d.items.add(new File(['x'], 'image.png', { type: 'image/png' })); document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); });
+    await p.waitForSelector('.file');
+  }],
+  ['chat-look-search', tab('chat'), MAIN, async (p) => {
+    await album(p); await p.keyboard.press(process.platform === 'darwin' ? 'Meta+f' : 'Control+f'); await p.fill('.look input', '이야기 1'); await p.waitForSelector('.hit mark');
+  }, { album: true, partial: true }],
+  ['chat-look-goto', tab('chat'), [[940, 660]], async (p) => {
+    await album(p); await p.keyboard.press(process.platform === 'darwin' ? 'Meta+f' : 'Control+f'); await p.fill('.look input', '이야기 2'); await p.waitForSelector('.hit mark'); await p.click('.hit >> nth=-1');
+    await p.waitForSelector('.line.flash'); await p.waitForTimeout(150);
+    const seen = (t) => p.evaluate((x) => { const e = [...document.querySelectorAll('.line .bubble')].find((b) => b.textContent === x); if (!e) return false; const r = e.getBoundingClientRect(); return r.top > 0 && r.bottom < innerHeight; }, t);
+    if (!await seen('지난 이야기 2')) throw new Error('not shown');
+    // On to the newest by scrolling, and back at once.
+    for (let i = 0; i < 12 && !await atEnd(p); i++) { await p.mouse.move(600, 300); await p.mouse.wheel(0, 2500); await p.waitForTimeout(80); }
+    if (!await seen('한 줄')) throw new Error('scrolling down does not reach the newest');
+    await p.evaluate(() => window.__say('album', 'choi', '끝에 붙는 말')); await p.waitForTimeout(120);
+    if (!await seen('끝에 붙는 말')) throw new Error('new messages do not follow');
+  }, { album: true }],
+  ['chat-find-all', tab('chat'), MAIN, async (p) => {
+    await p.fill('.find input', '배포'); await p.waitForSelector('.hit'); await p.click('.hit >> nth=0'); await p.waitForSelector('.line.flash'); await p.waitForTimeout(100);
+  }, { album: true }],
+  ['chat-find-list', tab('chat'), MAIN, async (p) => { await p.fill('.find input', '배포'); await p.waitForSelector('.hit'); }, { album: true }],
+  ...['이미지', '비디오', '링크'].map((t, i) => [`chat-media-${i + 1}`, tab('chat'), MAIN, async (p) => {
+    await album(p); await p.click('[aria-label="채팅방 정보"]'); await p.click('text=이미지, 비디오, 링크'); await p.click(`.look-tabs >> text=${t}`); await p.waitForTimeout(300);
+    if (i) return;
+    const bad = await p.evaluate(() => { const t = [...document.querySelectorAll('.tile.four')]; return t.length < 4 ? 'none' : t.filter((e) => { const r = e.getBoundingClientRect(); return [...e.querySelectorAll('img')].some((x) => { const q = x.getBoundingClientRect(); return q.width < 20 || q.right > r.right + 1 || q.bottom > r.bottom + 1 || q.width * q.height > r.width * r.height * 0.55; }); }).length; });
+    if (bad) throw new Error(`bundles are not shown as such: ${bad}`);
+  }, { album: true }]),
+  ['chat-viewer', tab('chat'), [[940, 660], [360, 420]], async (p) => {
+    await album(p); await p.locator('.grid').last().scrollIntoViewIfNeeded(); await p.click('.grid >> nth=-1 >> .pic >> nth=1'); await p.waitForSelector('.viewer');
+    await p.keyboard.press('ArrowRight'); if (!(await p.textContent('.under0')).includes('3/7')) throw new Error('arrow keys');
+    await p.click('text=묶음 7장 모두 저장'); await p.waitForTimeout(60);
+    if (JSON.stringify((await p.evaluate(() => window.__calls.find((c) => c[0] === 'chat_save_all')))[1].idxs) !== '[0,1,2,3,4,5,6]') throw new Error('not all saved');
+  }, { album: true }],
+  ['chat-album', tab('chat'), MAIN, async (p) => { await album(p); await p.locator('.grid').last().scrollIntoViewIfNeeded(); }, { album: true }],
+  ['dark-album', tab('chat'), [[940, 660]], async (p) => { await album(p); await p.locator('.lcard').first().scrollIntoViewIfNeeded(); }, { album: true, theme: 'dark' }],
   ['oled-chat', tab('chat'), [[940, 660]], room, { theme: 'oled' }],
   ['dark-chat', tab('chat'), [[940, 660]], room, { theme: 'dark' }],
   ['dark-settings', { v: 'settings' }, [[720, 600]], click('[title="모양"]'), { theme: 'dark' }],

@@ -43,6 +43,8 @@ pub struct Hub {
     conns: Mutex<HashMap<String, Conn>>,
     /// Session token -> (device, account).
     sessions: Mutex<HashMap<String, (String, String)>>,
+    /// Devices whose app is being used right now: device -> (account, session token).
+    active: Mutex<HashMap<String, (String, String)>>,
 }
 
 impl Hub {
@@ -69,6 +71,39 @@ impl Hub {
         } else {
             false
         }
+    }
+
+    /// The device's app is in use, or no longer is. Returns whether that left its account
+    /// without any device in use.
+    pub fn set_active(&self, device: &str, on: bool) -> bool {
+        let who = self.conns.lock().unwrap().get(device).map(|c| (c.account.clone(), c.token.clone()));
+        let mut active = self.active.lock().unwrap();
+        match who {
+            Some(who) if on => {
+                active.insert(device.to_string(), who);
+                false
+            }
+            _ => match active.remove(device) {
+                Some((account, _)) => !active.values().any(|a| a.0 == account),
+                None => false,
+            },
+        }
+    }
+
+    /// The session ended a while ago: unless the device said so again in a new one, it is
+    /// not in use. Like `set_active`.
+    pub fn expire_active(&self, device: &str, token: &str) -> bool {
+        let mut active = self.active.lock().unwrap();
+        if active.get(device).is_none_or(|a| a.1 != token) {
+            return false;
+        }
+        let account = active.remove(device).map(|a| a.0).unwrap_or_default();
+        !active.values().any(|a| a.0 == account)
+    }
+
+    /// Someone is using the app on one of the account's devices.
+    pub fn is_active(&self, account: &str) -> bool {
+        self.active.lock().unwrap().values().any(|a| a.0 == account)
     }
 
     pub fn session(&self, token: &str) -> Option<(String, String)> {

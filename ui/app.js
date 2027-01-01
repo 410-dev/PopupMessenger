@@ -124,6 +124,17 @@ T.webview.getCurrentWebview().onDragDropEvent(({ payload: p }) => {
   if (p.type === 'drop' && onDrop) onDrop(p.paths);
 });
 
+/** Pasted files have no path: they are written to one. */
+async function keepPasted(files) {
+  const CH = 3 * 1024 * 1024;
+  const out = [];
+  for (const f of files) {
+    const ref = await invoke('paste_open', { name: f.name });
+    for (let at = 0; at < f.size; at += CH) await invoke('paste_write', { ref, data: await blobB64(f.slice(at, at + CH)) });
+    out.push(ref);
+  }
+  return out;
+}
 const asFiles = async (paths) => (paths.length ? (await invoke('stat_paths', { paths })).filter((s) => s.ok).map((s) => ({ ref: s.path, name: base(s.path) + (s.dir ? '.zip' : ''), size: s.dir ? null : s.size })) : []);
 
 // ---------------------------------------------------------------- people
@@ -280,7 +291,7 @@ async function main() {
   const stage = h('main');
   const btns = {};
   const tabsEl = h('nav', { class: 'tabs', role: 'tablist' });
-  const meBtn = h('button', { type: 'button', class: 'me', title: '내 상태', onclick: (e) => statusMenu(e.currentTarget) });
+  const meBtn = h('button', { type: 'button', class: 'mine', title: '내 상태', onclick: (e) => statusMenu(e.currentTarget) });
   const views = { people: peopleTab(), chat: chatTab(), notes: notesTab(), groups: groupsTab() };
   const openTab = (t, focus) => {
     if (views[tab] && tab !== t) views[tab].hide?.();
@@ -426,7 +437,14 @@ function peopleTab() {
 // ---------- chats
 function chatTab() {
   let room = null; // the open chatRoom()
-  const q = findBox('채팅방 검색', () => draw());
+  let hits = []; // messages found in all rooms
+  let finding = 0;
+  const q = findBox('채팅방, 메시지 검색', () => { draw(); clearTimeout(finding); finding = setTimeout(find, 200); });
+  async function find() {
+    const s = q.input.value.trim();
+    const got = s ? await findMessages(s).catch(() => []) : [];
+    if (s === q.input.value.trim()) { hits = got; draw(); }
+  }
   const list = h('div', { class: 'list' });
   const stage = h('div', { class: 'stage' });
   const el = h('div', { class: 'split' }, h('div', { class: 'side' }, h('div', { class: 'tools' }, q.el, iconBtn('plus', '새 채팅', () => newChat(open))), list), stage);
@@ -456,7 +474,8 @@ function chatTab() {
     const shown = Chat.listed().filter((r) => !s || `${roomTitle(r)} ${r.members.map((m) => `${m.name} ${m.username}`).join(' ')}`.toLowerCase().includes(s));
     const top = list.scrollTop;
     put(list, shown.length ? shown.map((r) => roomRow(r, { on: room?.id === r.id && room.conn === r.conn, onclick: () => open(r.conn, r.id), ondblclick: () => pop(r), onmenu: (e) => popMenu(e, roomMenu(r, { pop: () => pop(r) })) }))
-      : h('div', { class: 'none mu' }, s ? '찾는 채팅방이 없습니다' : '채팅방이 없습니다'));
+      : !(s && hits.length) && h('div', { class: 'none mu' }, s ? '찾는 채팅방이나 메시지가 없습니다' : '채팅방이 없습니다'),
+    s && hits.length > 0 && [h('div', { class: 'sec' }, '메시지'), hits.map((x) => hitRow(x, searchWords(s), true, () => { open(x.conn, x.room); room.goTo(x.id); }))]);
     list.scrollTop = top;
   }
   let busy = false;
@@ -483,7 +502,7 @@ function chatTab() {
   return { el, hide: () => { ChatHost.viewing('', ''); onDrop = null; }, show: (focus) => {
     draw();
     if (focus?.room) open(focus.conn, focus.room);
-    else if (room) { onDrop = async (paths) => room?.addFiles(await asFiles(paths)); room.refresh(); room.focus(); } else idle();
+    else if (room) { onDrop = async (paths) => room?.addFiles(await asFiles(paths)); room.latest(); room.refresh(); room.focus(); } else idle();
   } };
 }
 
@@ -745,6 +764,7 @@ async function compose() {
     status.textContent = bad.map((r) => `${r.name}: ${r.error}`).join('\n');
   }
   ta.addEventListener('keydown', (e) => { if (isSendKey(e)) send(); });
+  ta.addEventListener('paste', (e) => onPaste(e, async (l) => { try { addFiles(await keepPasted(l)); } catch (x) { toast(errText(x)); } }, async () => addFiles(await invoke('paste_native'))));
   onEscape = async () => { if (empty() || await ask('쪽지 닫기', '쓰던 내용을 버리고 닫습니다.', '버리기')) close(); };
   onDrop = addFiles;
   on('peers', async () => {
@@ -893,6 +913,7 @@ async function settings() {
     ['bell', '알림과 실행', () => [
       card('알림', toggle('notify', '새 쪽지와 채팅 알리기', '끄면 트레이 아이콘에 빨간 점만 표시합니다'),
         me.os !== 'linux' && h('button', { type: 'button', class: 'self0', onclick: () => invoke('open_notification_settings').catch((x) => toast(errText(x))) }, `${me.os === 'macos' ? 'macOS' : 'Windows'} 알림 설정 열기`)),
+      card('채팅', toggle('link_preview', '링크 미리보기 보내기', '보낸 링크의 제목과 그림을 이 컴퓨터가 가져와 메시지에 붙입니다')),
       card('쪽지가 오면', option('쪽지가 오면', 'note_notify', [[false, '창 바로 띄우기', '화면 가운데, 다른 창 위에 열립니다.'], [true, '알림으로 알리기', '알림을 누르면 쪽지가 열립니다.']])),
       card('실행', toggle('autostart', '로그인할 때 자동 실행', '창을 열지 않고 트레이에서 기다립니다')),
       card('메모리', option('메모리', 'perf_mode', [[false, '효율 모드', '창을 닫으면 메모리를 바로 돌려줍니다.'], [true, '성능 모드', '창 하나를 미리 준비해 바로 엽니다. 메모리를 더 씁니다.']])),
@@ -1121,7 +1142,26 @@ const ChatHost = {
   lanState: (id) => D.peers.find((p) => p.id === id)?.state || 'off',
   contacts: (conn) => D.contacts.get(conn) || [],
   pickFiles: async () => asFiles(await invoke('pick_files')),
+  takeFiles: async (files) => asFiles(await keepPasted(files)),
+  pasteNative: async () => asFiles(await invoke('paste_native')),
+  dropFile: (f) => invoke('paste_drop', { ref: f.ref }),
   viewing: (conn, room) => invoke('chat_viewing', { conn, room }),
+  /** Over the room; Escape closes it like a dialog. */
+  panel: (el, room) => {
+    const shut = async () => {
+      const i = layers.indexOf(shut);
+      if (i < 0) return;
+      layers.splice(i, 1);
+      rest.forEach((x) => { x.inert = false; });
+      if (still.matches) el.remove(); else { el.classList.add('out'); setTimeout(() => el.remove(), 180); }
+    };
+    const rest = [...room.el.children];
+    rest.forEach((x) => { x.inert = true; });
+    room.el.append(el);
+    layers.push(shut);
+    return shut;
+  },
+  still: async (f) => { await invoke('video_open', { ref: f.ref }); return videoStill(T.core.convertFileSrc(f.ref)); },
 };
 // The title bar goes with the page.
 // New windows follow the system by themselves; telling them to would make them light on Linux.

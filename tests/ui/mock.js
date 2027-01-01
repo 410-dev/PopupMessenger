@@ -38,12 +38,23 @@
   const solo = [msg('choi', 5 * H, '내일 회의 자료 부탁드려요'), msg('me', 4 * H, '오후까지 드릴게요')];
   const own = [msg('me', 90 * M, '주차 B2-114')];
   const near = [msg('w1', 26 * M, '회의실 예약 바뀌었나요?', { from_name: 'MEETING' }), msg('me', 25 * M, '네, 3시로 옮겼습니다')];
-  const store = { team, solo, own, near };
+  // Many messages, pictures sent together, a link with its preview and a video.
+  const jpg = (w, h, a, b) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); const l = g.createLinearGradient(0, 0, w, h); l.addColorStop(0, a); l.addColorStop(1, b); g.fillStyle = l; g.fillRect(0, 0, w, h); return c.toDataURL('image/jpeg', 0.6); };
+  const shots = (n) => Array.from({ length: n }, (_, i) => ({ name: `IMG_${100 + i}.jpg`, size: 220000 }));
+  const album = [
+    ...Array.from({ length: 40 }, (_, i) => msg(i % 4 ? 'choi' : 'me', (90 - i) * 24 * H, i % 5 === 4 ? '회의 내용입니다\n- 하나\n- 둘\n- 셋' : `지난 이야기 ${i}`, i % 6 === 0 ? { files: shots(1 + (i % 5)) } : {})),
+    msg('choi', 3 * H, '', { files: shots(2) }), msg('me', 170 * M, '현장 사진입니다', { files: shots(5) }), msg('choi', 160 * M, '', { files: shots(4) }), msg('choi', 150 * M, '', { files: shots(7) }),
+    msg('choi', 100 * M, '', { files: [{ name: '시연-영상.mp4', size: 18400000, poster: jpg(480, 270, '#2b3a67', '#e07a5f') }, { name: '원본.mov', size: 99400000 }] }),
+    msg('choi', 50 * M, '이 글 읽어 보세요 https://example.com/articles/2026', { preview: { url: 'https://example.com/articles/2026', title: '작은 팀이 메신저를 직접 만들어 쓰는 이유와 그 과정에서 배운 것들', desc: '외부 서비스를 쓰지 않고 사내 메신저를 만들면서 겪은 일을 정리했습니다. 설계, 배포, 운영까지.', site: 'Example 매거진', image: jpg(640, 336, '#0a6cff', '#5e4dff'), w: 640, h: 336 } }),
+    msg('me', 40 * M, 'https://docs.example.com/guide', { preview: { url: 'https://docs.example.com/guide', title: '사용 설명서', desc: '처음 쓰는 사람을 위한 안내', site: 'docs.example.com', image: jpg(200, 200, '#30d158', '#0a84ff'), w: 200, h: 200 } }),
+    msg('me', 30 * M, '첫째 줄\n둘째 줄\n셋째 줄\n넷째 줄\n다섯째 줄'), msg('me', 30 * M, '한 줄'),
+  ];
+  const store = { team, solo, own, near, album };
   const room = (id, kind, name, members, x = {}) => { const l = store[id]; const last = l[l.length - 1]; return { id, conn: C, kind, name, members, me: 'me', rev: last.rev, read: last.seq, unread: 0, muted: false, epoch: 0, rekey: false, last, ts: last.ts, created: now, created_by: 'me', ...x }; };
   const rooms = opt.empty || opt.norelay ? [] : [
     room('team', 'group', '배포 준비', [mem('me', 11), mem('kim', 12), mem('lee', 9), mem('park', 4)], { unread: 3, read: 9 }),
-    room('own', 'direct', '', [mem('me', 99)]), room('solo', 'direct', '', [mem('me', 14), mem('choi', 13)], { muted: true, unread: 120 }),
-  ];
+    room('own', 'direct', '', [mem('me', 99)]), opt.album && room('album', 'direct', '', [mem('me', 999), mem('choi', 999)]), room('solo', 'direct', '', [mem('me', 14), mem('choi', 13)], { muted: true, unread: 120 }),
+  ].filter(Boolean);
   const note = (id, from_id, from_name, ago, text, x = {}) => ({ id, from_id, from_name, from_ip: '192.168.0.21', text, files: [], ts: now - ago, read: true, via: 'lan', from_address: '', note: '', group: null, ...x });
   const inbox = opt.empty ? [] : [
     note('n1', 'k1', '김철수', 8 * M, '점심 뭐 먹을까요?\n저는 국밥이요.', { read: false }),
@@ -63,6 +74,8 @@
   const none = opt.empty || opt.norelay;
   const conn = { id: C, state: 'online', message: '', url: 'https://relay.example.com', tls: true, fingerprint: 'ab12'.repeat(16), server_name: '사내 릴레이', server_version: '1.261223.02', domain: 'relay.example.com', tenancy: 'ssk', tenancy_name: '에스에스케이', username: 'hysong', account: '9f00aa11bb22cc33', address: 'hysong:0123456789abcdef@ssk:relay.example.com', policy, contacts: 6, departments: 1, my_key: 'aabbccdd00112233', key_changed: opt.keys ? [{ device: 'k2', name: '김철수', fingerprint: 'deadbeef00112233' }] : [], hold: 'allow' };
   if (opt.theme) { localStorage.setItem('pm.theme', opt.theme); } else localStorage.clear();
+  let near0 = opt.near || 25; // messages of a room loaded so far
+  window.__say = (room, from, text, x) => { store[room].push(msg(from, 0, text, x)); const r = rooms.find((y) => y.id === room); r.last = store[room].at(-1); r.rev = r.last.seq; window.__emit('chat', { conn: C, room }); return r.last.seq; };
   const calls = (window.__calls = []);
   const on = {};
   window.__emit = (e, payload) => (on[e] || []).forEach((f) => f({ payload }));
@@ -71,11 +84,17 @@
     inbox: () => inbox, sent_list: () => sent, get_message: ({ id }) => inbox.find((m) => m.id === id), get_sent: ({ id }) => sent.find((m) => m.id === id),
     get_settings: () => settings, save_settings: ({ s }) => { Object.assign(settings, s); }, set_status: ({ status }) => { settings.status = status; }, me: () => ({ meta: { id: 'self', free_space: 3.1e11, max_file_size: 1.07e10 }, port: 55000, os: opt.os || 'macos', version: '0.3.0', gpu: { choice: !!opt.gpu, active: false } }),
     chat_rooms: () => rooms, chat_status: () => (none ? [] : [{ id: C, label: '에스에스케이 · 사내 릴레이', online: !opt.down, chat: true, me: 'me', e2ee: !!opt.e2ee }]),
-    chat_open: ({ room }) => ({ msgs: store[room], more: false, loaded: true }), chat_messages: ({ room }) => ({ msgs: store[room], more: false, loaded: true }),
+    chat_open: ({ room }) => ({ msgs: store[room].slice(-near0), more: store[room].length > near0, loaded: true }), chat_messages: ({ room }) => ({ msgs: store[room].slice(-near0), more: store[room].length > near0, loaded: true }),
+    chat_older: ({ room }) => { near0 += 20; return api.chat_open({ room }); },
     lan_chat_rooms: () => (opt.empty ? [] : [{ ...room('near', 'direct', '', [mem('me', 99), { account: 'w1', name: '회의실-3층-프로젝터-연결용-컴퓨터', username: '', read: 99 }]), conn: 'lan', hidden: false }]),
     lan_chat_open: ({ room }) => ({ msgs: store[room], more: false, loaded: true }), lan_chat_messages: ({ room }) => ({ msgs: store[room], more: false, loaded: true }),
     chat_picture: () => { if (opt.nopic) throw '연결이 끊어졌습니다'; return png; }, file_thumb: () => png, chat_create: () => 'solo',
     chat_send: ({ msg: m }) => { if (opt.sendfail) throw '릴레이 서버에 연결되어 있지 않습니다'; store[m.room].push(msg('me', 0, m.text, { id: m.id, reply: m.reply })); },
+    used: () => opt.away || 180000, chat_link_ahead: () => {}, video_open: () => {}, paste_open: ({ name }) => `/tmp/pasted/${calls.length}/${name}`, paste_write: () => {}, paste_drop: () => {}, paste_native: () => (opt.native ? ['/tmp/pasted/native.png'] : []), chat_save_all: () => '/home/user/Downloads/PopupMessenger',
+    chat_search: ({ room, q }) => Object.entries(store).filter(([r]) => r !== 'near' && (!room || r === room) && rooms.some((x) => x.id === r)).flatMap(([r, l]) => l.filter((m) => q.toLowerCase().split(/\s+/).every((w) => `${m.text} ${m.files.map((f) => f.name)}`.toLowerCase().includes(w))).map((m) => ({ conn: C, room: r, id: m.id, seq: m.seq, ts: m.ts, from: m.from, from_name: m.from_name, text: m.text, files: m.files.map((f) => f.name) }))).sort((a, b) => b.ts - a.ts).slice(0, 60),
+    lan_chat_search: () => [],
+    chat_around: ({ room, id, seq, before, after }) => { const l = store[room]; const at = id ? l.find((m) => m.id === id).seq : seq; const mid = l.filter((m) => m.seq <= at).length; const from = Math.max(0, mid - before), to = Math.min(l.length, mid + after); return { seq: at, msgs: l.slice(from, to), older: from > 0, newer: to < l.length }; },
+    chat_media: ({ room, kind }) => ({ msgs: store[room].filter((m) => (kind === 'link' ? /https?:/.test(m.text) : m.files.some((f) => (kind === 'image' ? /jpg|png/ : /mp4|mov/).test(f.name)))).reverse(), more: false, all: !opt.partial }),
     stat_paths: ({ paths }) => paths.map((p) => ({ path: p, dir: p.endsWith('/'), size: 12345, ok: !p.includes('missing') })),
     pick_files: () => ['/tmp/사진.png', '/tmp/a-really-long-file-name-that-will-not-fit-anywhere-in-the-window.pdf'], name_taken: () => false,
     relay_info: () => ({ device: 'self', conns: none ? [] : [conn] }),
@@ -85,7 +104,7 @@
     ...(opt.api || {}),
   };
   window.__TAURI__ = {
-    core: { invoke: async (c, a) => { calls.push([c, a]); return structuredClone(await api[c]?.(a || {})); } },
+    core: { convertFileSrc: (p) => p, invoke: async (c, a) => { calls.push([c, a]); return structuredClone(await api[c]?.(a || {})); } },
     event: { listen: async (e, f) => { (on[e] = on[e] || []).push(f); return () => { on[e] = on[e].filter((x) => x !== f); }; } },
     window: { getCurrentWindow: () => ({ close: () => calls.push(['close']), show: async () => {}, setFocus: async () => {}, setTitle: (t) => calls.push(['title', t]) }) },
     webview: { getCurrentWebview: () => ({ onDragDropEvent: () => {} }) },

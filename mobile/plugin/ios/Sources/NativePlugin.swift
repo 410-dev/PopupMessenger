@@ -2,11 +2,16 @@ import Foundation
 import SwiftRs
 import Tauri
 import UIKit
+import Photos
 import UserNotifications
 import WebKit
 
 struct PathArgs: Decodable {
   let path: String
+}
+
+struct PathsArgs: Decodable {
+  let paths: [String]
 }
 
 struct KeepRunningArgs: Decodable {
@@ -258,6 +263,22 @@ class NativePlugin: Plugin, UIDocumentInteractionControllerDelegate, UNUserNotif
       self.anchor(sheet, in: host)
       host.present(sheet, animated: true)
       invoke.resolve()
+    }
+  }
+
+  /// Adds pictures to the photo library.
+  @objc public func savePictures(_ invoke: Invoke) throws {
+    let urls = try invoke.parseArgs(PathsArgs.self).paths.map { URL(fileURLWithPath: $0) }
+    PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+      guard status == .authorized || status == .limited else {
+        invoke.reject("사진 앱에 저장할 수 없습니다. 설정 > PopupMessenger > 사진에서 추가를 허용하세요")
+        return
+      }
+      PHPhotoLibrary.shared().performChanges({
+        for url in urls { PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: nil) }
+      }) { ok, error in
+        if ok { invoke.resolve() } else { invoke.reject(error?.localizedDescription ?? "저장하지 못했습니다") }
+      }
     }
   }
 

@@ -150,7 +150,10 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     // Added in 1.261223.03. `display`: the person's own name; `accounts.name` is whatever
     // their last device is called. `cleared`: messages up to this seq are gone for this
     // member (they deleted the room); `alias`: what only they call it.
-    for (table, column) in [("accounts", "display TEXT NOT NULL DEFAULT ''"), ("room_members", "cleared INTEGER NOT NULL DEFAULT 0"), ("room_members", "alias TEXT NOT NULL DEFAULT '\"\"'")] {
+    for (table, column) in [("accounts", "display TEXT NOT NULL DEFAULT ''"), ("room_members", "cleared INTEGER NOT NULL DEFAULT 0"), ("room_members", "alias TEXT NOT NULL DEFAULT '\"\"'"),
+        // Added in 1.270101.01. `held`: the first message not pushed because the member was using
+        // the app on a computer (push.rs); `extra`: added to a message later, like a link's preview.
+        ("room_members", "held INTEGER NOT NULL DEFAULT 0"), ("chat", "extra TEXT NOT NULL DEFAULT ''")] {
         let name = column.split(' ').next().unwrap_or("");
         let has: bool = c.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = '{name}'"))?.exists([])?;
         if !has {

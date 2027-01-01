@@ -482,14 +482,24 @@ function peopleTab() {
 const deptRow = (d) => plainRow('users', d.name || d.id, `${d.members ? `${d.members}명` : '부서'} · 모두에게 쪽지`, async () => { const to = await deptMembers(d); if (to.length) write(to); }, connTag(d.conn));
 
 // ---------- chats
+let chatHits = { q: '', list: [] }; // messages found in all rooms
+let chatFinding = 0;
+function findInChats(q) {
+  if (chatHits.q === q) return;
+  chatHits = { q, list: q ? chatHits.list : [] };
+  clearTimeout(chatFinding);
+  if (q) chatFinding = setTimeout(async () => { const list = await findMessages(q).catch(() => []); if (chatHits.q === q) { chatHits.list = list; drawMain(); } }, 200);
+}
 function chatTab() {
   const q = S.search.chat.trim().toLowerCase();
+  findInChats(q);
+  const found = q && chatHits.list.length > 0 && [h('div', { class: 'sec' }, '메시지'), chatHits.list.map((x) => hitRow(x, searchWords(q), true, async () => { await openRoom(x.conn, x.room); shown?.view.goTo(x.id); }))];
   const rooms = Chat.listed().filter((r) => !q || `${roomTitle(r)} ${r.members.map((m) => `${m.name} ${m.username}`).join(' ')}`.toLowerCase().includes(q));
   const usable = Chat.usable().length > 0;
   return {
-    head: Chat.listed().length > 0 && searchBox('chat', '채팅방 검색'),
+    head: Chat.listed().length > 0 && searchBox('chat', '채팅방, 메시지 검색'),
     fab: usable && ['plus', '새 채팅', () => newChat(openRoom)],
-    body: rooms.length ? rooms.map((r) => { const e = roomRow(r, { onclick: () => openRoom(r.conn, r.id) }); longPress(e, () => menuSheet(roomTitle(r), roomMenu(r))); return e; }) : q ? h('div', { class: 'none mu' }, '찾는 채팅방이 없습니다')
+    body: rooms.length || found ? [rooms.map((r) => { const e = roomRow(r, { onclick: () => openRoom(r.conn, r.id) }); longPress(e, () => menuSheet(roomTitle(r), roomMenu(r))); return e; }), found] : q ? h('div', { class: 'none mu' }, '찾는 채팅방이나 메시지가 없습니다')
       : usable ? blank('chat', '대화를 시작해 보세요', '채팅은 서버에 저장되어 내 모든 기기에서 이어집니다.')
         : conns().some((c) => c.state === 'online') ? blank('server', '이 서버에서는 채팅을 쓸 수 없습니다', '관리자가 채팅을 꺼 두었거나, 서버를 업데이트해야 합니다.') : blank('server', '서버에 연결하는 중입니다'),
   };
@@ -680,12 +690,6 @@ function fileLimits(to) {
   return { maxFiles: Math.min(...list.map((c) => c.policy?.relay_max_files ?? 0)), maxSize: Math.min(...list.map((c) => c.policy?.relay_max_file_size ?? 0)) };
 }
 /** Copies a picked file into the app (the webview only has it as a Blob). */
-const blobB64 = (blob) => new Promise((resolve, reject) => {
-  const r = new FileReader();
-  r.onload = () => resolve(String(r.result).slice(String(r.result).indexOf(',') + 1));
-  r.onerror = () => reject(r.error);
-  r.readAsDataURL(blob);
-});
 async function stageFile(file, entry, redraw) {
   const CH = 1024 * 1024;
   entry.token = await invoke('stage_open', { name: file.name });
@@ -715,7 +719,7 @@ function openCompose(init = {}) {
   const initial = init.text != null ? init.text : tail ? `\n\n${tail}` : '';
   const c = { to: (init.to || []).slice(), text: initial, files: (init.files || []).map((f) => ({ ...f, done: f.size, ready: true })), reveal: false, sending: false, progress: null, results: null, job: newId() };
   let L;
-  const text = h('textarea', { class: 'compose-text', placeholder: '내용을 입력하세요', 'aria-label': '내용', value: c.text, oninput: (e) => { c.text = e.target.value; drawBar(); } });
+  const text = h('textarea', { onpaste: (e) => onPaste(e, (l) => addFiles(l)), class: 'compose-text', placeholder: '내용을 입력하세요', 'aria-label': '내용', value: c.text, oninput: (e) => { c.text = e.target.value; drawBar(); } });
   const sendBtn = textBtn('보내기', () => send());
   const toRow = h('div', { class: 'to' });
   const filesEl = h('div', { class: 'files', style: 'padding:0 14px' });
@@ -930,6 +934,7 @@ function openSettings() {
         h('div', { class: 'mu small' }, { online: '새 쪽지와 채팅을 바로 알려 줍니다.', dnd: '알림 없이 받고, 다른 사람에게 방해금지로 보입니다.', offline: '접속 중으로 보이지 않습니다. 쪽지와 채팅은 받습니다.' }[s.status]),
         h('label', { class: 'switch' }, h('span', {}, '앱을 쓰는 중에 새 소식 띄우기'), h('input', { type: 'checkbox', checked: s.popup, onchange: (e) => save({ popup: e.target.checked }) }))),
       h('div', { class: 'card' }, h('h2', {}, '사용자를 누르면'), seg([['note', '쪽지 쓰기'], ['chat', '채팅 열기']], s.tap || 'note', (v) => save({ tap: v }))),
+      h('div', { class: 'card' }, h('h2', {}, '채팅'), h('label', { class: 'switch' }, h('span', {}, '링크 미리보기 보내기', h('div', { class: 'mu small' }, '보낸 링크의 제목과 그림을 이 휴대폰이 가져와 메시지에 붙입니다')), h('input', { type: 'checkbox', checked: s.link_preview !== false, onchange: (e) => save({ link_preview: e.target.checked }) }))),
       h('div', { class: 'card' }, h('h2', {}, '화면 테마'), seg(Theme.MODES, Theme.now.mode, (mode) => { Theme.set(mode); draw(); }),
         h('div', { class: 'mu small' }, { system: '휴대폰의 밝은 화면, 어두운 화면 설정을 따릅니다. 어두울 때는 OLED 블랙입니다.', light: '항상 밝게 봅니다.', dark: '항상 어둡게 봅니다.', oled: '배경을 완전한 검은색으로 합니다. OLED 화면은 검은 부분의 전기를 쓰지 않습니다.' }[Theme.now.mode])),
       h('div', { class: 'card' }, h('h2', {}, '첫 화면'), seg(TABS.map(([id, , label]) => [id, label]), s.start_tab || 'people', (v) => save({ start_tab: v })),
@@ -975,12 +980,19 @@ const ChatHost = {
   contacts: (conn) => S.contacts.filter((c) => c.conn === conn),
   viewing: (conn, room) => invoke('chat_viewing', { conn, room }),
   dropFile: (f) => invoke('stage_drop', { token: f.ref }),
-  pickFiles: async () => {
+  panel: (el) => { const L = pushLayer(h('div', { class: 'layer' }, el)); return () => closeLayer(L); },
+  still: async (f) => {
+    if (!f.file) return null;
+    const url = URL.createObjectURL(f.file);
+    try { return await videoStill(url); } finally { URL.revokeObjectURL(url); }
+  },
+  pickFiles: async () => ChatHost.takeFiles(await pickFiles()),
+  takeFiles: async (files) => {
     const out = [];
-    for (const file of await pickFiles()) {
+    for (const file of files) {
       const e = { name: file.name, size: file.size };
       if (file.size > 5e6) toast(`${file.name} 준비하는 중…`);
-      try { await stageFile(file, e, () => {}); out.push({ ref: e.token, name: file.name, size: file.size }); } catch (x) { toast(errText(x)); }
+      try { await stageFile(file, e, () => {}); out.push({ ref: e.token, name: file.name, size: file.size, file }); } catch (x) { toast(errText(x)); }
     }
     return out;
   },

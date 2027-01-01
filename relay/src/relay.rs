@@ -24,6 +24,8 @@ use tokio::time::timeout;
 
 const HANDSHAKE: Duration = Duration::from_secs(15);
 const TRANSFER_IDLE: Duration = Duration::from_secs(60);
+/// After a device in use lost its connection, until its account's phones are pushed to.
+const AWAY_AFTER: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
 const CHUNK: usize = 256 * 1024;
 
@@ -181,8 +183,9 @@ async fn session(
         // "device_target": send `to` may name "<account>/<device>"; "hold": relay receive
         // setting; "tenancy": `hello` may name a tenancy; "address": `send` and `resolve`
         // take addresses; "departments": the `departments` request; "chat": chat rooms;
-        // "app_login": signing in through a browser.
-        "features": ["device_target", "hold", "tenancy", "address", "departments", "chat", "app_login"],
+        // "app_login": signing in through a browser; "active": the app says whether it is in
+        // use; "chat_extra": something may be added to a message later.
+        "features": ["device_target", "hold", "tenancy", "address", "departments", "chat", "app_login", "active", "chat_extra"],
         "policy": s.policy,
     });
     frame::write(&mut io, &reply).await?;
@@ -736,6 +739,13 @@ async fn control(
         }
         tn.contact_changed(&me.account);
     }
+    // A short break (the app restarts, the network changes) does not count as leaving.
+    tokio::spawn(async move {
+        tokio::time::sleep(AWAY_AFTER).await;
+        if tn.hub.expire_active(&me.device, &token) {
+            crate::push::release(&tn, &me.account);
+        }
+    });
     let _ = timeout(Duration::from_secs(5), writer).await;
     Ok(())
 }
@@ -912,6 +922,12 @@ fn control_req(server: &Server, tn: &Tenant, me: &LoggedIn, t: &str, req: &Value
         "account_name" => {
             crate::chat::set_display(tn, &me.account, &s_field(req, "name", 64))?;
             store::audit_for(&tn.db(), &format!("device:{}", me.device), "user_name", &s_field(req, "name", 64), &me.account);
+            Ok(json!({ "t": "ok" }))
+        }
+        "active" => {
+            if tn.hub.set_active(&me.device, req["on"] == true) {
+                crate::push::release(tn, &me.account);
+            }
             Ok(json!({ "t": "ok" }))
         }
         "push_token" => {

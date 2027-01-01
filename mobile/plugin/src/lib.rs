@@ -56,6 +56,27 @@ impl<R: Runtime> Native<R> {
         return desktop_open(path).map(|_| String::new());
     }
 
+    /// Saves several pictures. Android: like `save`; returns the folder. iOS: into the
+    /// photo library.
+    pub fn save_all(&self, paths: &[String]) -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        {
+            let mut last = String::new();
+            for p in paths {
+                last = self.save(p)?;
+            }
+            return Ok(last.rsplit_once('/').map(|x| x.0.to_string()).unwrap_or_default());
+        }
+        #[cfg(target_os = "ios")]
+        return self
+            .handle
+            .run_mobile_plugin::<serde_json::Value>("savePictures", serde_json::json!({ "paths": paths }))
+            .map(|_| "사진 앱".into())
+            .map_err(|e| e.to_string());
+        #[cfg(not(mobile))]
+        return paths.iter().try_for_each(|p| desktop_open(p)).map(|_| String::new());
+    }
+
     /// Opens a web address in the browser.
     pub fn open_url(&self, url: &str) -> Result<(), String> {
         #[cfg(mobile)]

@@ -495,6 +495,12 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
     tokio::spawn(relay::serve(server.clone(), relay_l));
     tokio::spawn(admin::serve(server.clone(), admin_l));
     tokio::spawn(janitor::run(server.clone()));
+    let s = server.clone();
+    tokio::spawn(async move {
+        // Time for the apps to come back and say whether they are in use.
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        s.tenants().iter().for_each(|t| push::release_all(t));
+    });
     Ok(Running {
         server,
         relay_addr,

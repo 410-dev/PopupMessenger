@@ -879,14 +879,26 @@ async fn session(app: &AppHandle, conn: &Arc<Conn>) -> Stop {
         });
     }
 
+    // Read apart from the loop below: a frame half read when something else happens there
+    // would be lost, and the connection with it.
+    let (got, mut frames) = mpsc::channel::<Result<Value, String>>(16);
+    let reader = tauri::async_runtime::spawn(async move {
+        loop {
+            let f = read_frame(&mut rd, PING_EVERY * 3).await;
+            let end = f.is_err();
+            if got.send(f).await.is_err() || end {
+                break;
+            }
+        }
+    });
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
     let mut away: Option<Instant> = (!st.relay.foreground.load(Ordering::SeqCst)).then(Instant::now);
     let stop = loop {
         let deadline = away.map(|t| t + GRACE);
         tokio::select! {
-            f = read_frame(&mut rd, PING_EVERY * 3) => {
-                let f = match f { Ok(f) => f, Err(e) => break Stop::Net(e) };
+            f = frames.recv() => {
+                let f = match f { Some(Ok(f)) => f, Some(Err(e)) => break Stop::Net(e), None => break Stop::Net("서버 연결이 끊어졌습니다".into()) };
                 if f["t"] == "event" {
                     let event = f["e"].as_str().unwrap_or("").to_string();
                     match event.as_str() {
@@ -944,6 +956,7 @@ async fn session(app: &AppHandle, conn: &Arc<Conn>) -> Stop {
     *conn.session.lock().unwrap() = None;
     // Let queued frames (the logout) go out before the connection closes.
     let _ = timeout(Duration::from_secs(2), writer).await;
+    reader.abort();
     stop
 }
 

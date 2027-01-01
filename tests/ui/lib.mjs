@@ -15,7 +15,7 @@ export function audit({ touch }) {
   const de = document.documentElement;
   if (de.scrollWidth > innerWidth + 1) out.push(`page scrolls sideways (${de.scrollWidth} > ${innerWidth})`);
   const name = (e) => `${e.tagName.toLowerCase()}.${[...e.classList].join('.')} "${(e.getAttribute('aria-label') || e.textContent || e.placeholder || '').trim().slice(0, 30)}"`;
-  const seen = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && e.checkVisibility({ opacityProperty: true, visibilityProperty: true }); };
+  const seen = (e) => { if (e.closest('[inert]')) return false; const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && e.checkVisibility({ opacityProperty: true, visibilityProperty: true }); };
   const top = [...document.querySelectorAll('.scrim, .float, .layer')].filter(seen).pop();
   const inTop = (e) => !top || top.contains(e);
   const scrolls = (e) => { for (let p = e.parentElement; p; p = p.parentElement) { const s = getComputedStyle(p); if (/(auto|scroll)/.test(s.overflowY + s.overflowX) && (p.scrollHeight > p.clientHeight + 1 || p.scrollWidth > p.clientWidth + 1)) return p; } return null; };
@@ -36,7 +36,7 @@ export function audit({ touch }) {
     if (seen(e) && inTop(e) && e.scrollWidth > e.clientWidth + 1 && e.clientWidth < 44) out.push(`cut to nothing: ${name(e)} ${e.clientWidth}px`);
   }
   // A search box is as high as its field, whatever it is in.
-  for (const e of document.querySelectorAll('.find')) if (seen(e) && e.offsetHeight > 40) out.push(`dead space: ${name(e)} is ${e.offsetHeight}px high`);
+  for (const e of document.querySelectorAll('.find')) if (seen(e) && e.offsetHeight > (e.querySelector('input')?.offsetHeight || 0) + 2) out.push(`dead space: ${name(e)} is ${e.offsetHeight}px high`);
   // Buttons on top of each other.
   const bs = [...document.querySelectorAll('button')].filter((b) => seen(b) && inTop(b)).map((b) => [b, b.getBoundingClientRect()]);
   bs.forEach(([a, x], i) => bs.slice(i + 1).forEach(([b, y]) => {

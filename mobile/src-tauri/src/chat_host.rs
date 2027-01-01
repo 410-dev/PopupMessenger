@@ -51,6 +51,15 @@ pub fn supported(app: &AppHandle, conn: &str) -> bool {
     find(app, conn).is_some_and(|c| c.has("chat")) && policy(app, conn)["chat"]["enabled"] != false
 }
 
+pub fn has(app: &AppHandle, conn: &str, feature: &str) -> bool {
+    find(app, conn).is_some_and(|c| c.has(feature))
+}
+
+/// The user lets this device make previews of the links they send.
+pub fn link_previews(app: &AppHandle) -> bool {
+    app.state::<App>().store.settings.lock().unwrap().link_preview
+}
+
 pub fn secure(app: &AppHandle, conn: &str) -> bool {
     policy(app, conn)["encryption"] == "e2ee"
 }
@@ -146,6 +155,12 @@ pub async fn use_file(app: &AppHandle, p: &Path, action: &str) -> Result<String,
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Pictures to where the phone keeps them. Returns "" or where they are.
+pub async fn save_files(app: &AppHandle, paths: &[PathBuf]) -> Result<String, String> {
+    let (app, paths) = (app.clone(), paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>());
+    tauri::async_runtime::spawn_blocking(move || app.native().save_all(&paths)).await.map_err(|e| e.to_string())?
 }
 
 /// Someone wrote: a banner in the app, unless the room is on screen.

@@ -4,9 +4,12 @@ mod chat;
 mod chat_host;
 mod e2ee;
 mod gpu;
+mod history;
 mod lan_chat;
 mod net;
 mod notify;
+mod paste;
+mod preview;
 mod relay;
 mod relay_io;
 mod shell;
@@ -288,6 +291,29 @@ fn chat_viewing(st: State<AppState>, window: tauri::WebviewWindow, conn: String,
     }
 }
 
+/// A key, the mouse or a finger was used in a window. Returns after how long without it
+/// the user counts as away (ms).
+#[tauri::command]
+fn used(st: State<AppState>) -> u64 {
+    let was = st.in_use();
+    st.used.store(state::now_ms(), std::sync::atomic::Ordering::Relaxed);
+    if !was {
+        st.back.notify_waiters();
+    }
+    state::away_after()
+}
+
+/// Lets the page read a video the user is about to send, to make a still of it.
+#[tauri::command]
+fn video_open(app: AppHandle, r#ref: String) -> Result<(), String> {
+    let p = std::path::Path::new(&r#ref);
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !p.is_file() || history::kind_of(&name, 0) != "video" {
+        return Err("동영상이 아닙니다".into());
+    }
+    app.asset_protocol_scope().allow_file(p).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn set_status(app: AppHandle, status: state::Status) {
     tray::set_status(&app, status);
@@ -512,7 +538,7 @@ fn relay_accept_keys(app: AppHandle, id: String) {
 /// A small picture of a file about to be sent.
 #[tauri::command]
 async fn file_thumb(r#ref: String) -> Result<String, String> {
-    chat::picture(std::path::Path::new(&r#ref), true).await
+    chat::picture(std::path::Path::new(&r#ref), chat::Size::Thumb).await
 }
 
 /// This app's page in the system's notification settings.
@@ -584,6 +610,12 @@ fn main() {
             open_main,
             open_room,
             chat_viewing,
+            used,
+            video_open,
+            paste::paste_open,
+            paste::paste_write,
+            paste::paste_drop,
+            paste::paste_native,
             set_status,
             forget_peer,
             search_contacts,
@@ -640,6 +672,11 @@ fn main() {
             chat::chat_alias,
             chat::chat_clear,
             chat::chat_account_name,
+            chat::chat_search,
+            chat::chat_around,
+            chat::chat_media,
+            chat::chat_link_ahead,
+            chat::chat_save_all,
             lan_chat::lan_chat_rooms,
             lan_chat::lan_chat_open,
             lan_chat::lan_chat_messages,
@@ -653,7 +690,11 @@ fn main() {
             lan_chat::lan_chat_alias,
             lan_chat::lan_chat_clear,
             lan_chat::lan_chat_file,
-            lan_chat::lan_chat_picture
+            lan_chat::lan_chat_picture,
+            lan_chat::lan_chat_search,
+            lan_chat::lan_chat_around,
+            lan_chat::lan_chat_media,
+            lan_chat::lan_chat_save_all
         ])
         .on_window_event(|w, e| {
             match e {
@@ -682,6 +723,8 @@ fn main() {
             };
             let (tcp, udp, port) = net::bind().ok_or("55000~65500 범위에 사용 가능한 포트가 없습니다")?;
             app.manage(chat::Chat::load(&dir));
+            app.manage(history::History::open(&dir));
+            paste::clean(&dir);
             app.manage(lan_chat::LanChat::load(&dir));
             app.manage(AppState::new(dir, port, settings, dl));
             app.state::<AppState>().save_settings();

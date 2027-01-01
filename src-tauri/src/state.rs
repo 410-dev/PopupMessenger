@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -108,6 +108,8 @@ pub struct Settings {
     pub people_order: String,
     /// People drawn at once; more on request.
     pub people_max: u32,
+    /// Links sent in chats get a preview, which this computer makes.
+    pub link_preview: bool,
     /// Last size of the main window.
     pub main_size: Option<(f64, f64)>,
 }
@@ -164,6 +166,7 @@ impl Default for Settings {
             recent_max: 5,
             people_order: "lan".into(),
             people_max: 100,
+            link_preview: true,
             main_size: None,
         }
     }
@@ -427,6 +430,10 @@ pub struct AppState {
     pub scan: tokio::sync::Notify,
     /// Window -> the chat room (connection, room) on screen in it while it has the focus.
     pub viewing: Mutex<HashMap<String, (String, String)>>,
+    /// When a key, the mouse or a finger was last used in one of the windows (ms).
+    pub used: AtomicU64,
+    /// The user is back after having been away.
+    pub back: tokio::sync::Notify,
     pub relay: crate::relay::Relay,
 }
 
@@ -441,7 +448,18 @@ fn store(p: &Path, bytes: Vec<u8>) {
     }
 }
 
+/// Without touching the app for this long, the user is away: phones are pushed to again and
+/// nothing counts as read. `POPUPMESSENGER_AWAY_SECS` is for tests.
+pub fn away_after() -> u64 {
+    std::env::var("POPUPMESSENGER_AWAY_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(180) * 1000
+}
+
 impl AppState {
+    /// The user is at one of the windows.
+    pub fn in_use(&self) -> bool {
+        now_ms().saturating_sub(self.used.load(Ordering::Relaxed)) < away_after()
+    }
+
     pub fn new(dir: PathBuf, port: u16, mut settings: Settings, default_dl: PathBuf) -> Self {
         if settings.download_dir.trim().is_empty() {
             settings.download_dir = default_dl.to_string_lossy().into_owned();
@@ -462,6 +480,8 @@ impl AppState {
             spare: Mutex::new(None),
             scan: tokio::sync::Notify::new(),
             viewing: Mutex::new(HashMap::new()),
+            used: AtomicU64::new(0),
+            back: tokio::sync::Notify::new(),
             relay: crate::relay::Relay::load(&dir_for_relay),
         }
     }

@@ -8,6 +8,10 @@ mod chat;
 mod chat_host;
 #[path = "../../../src-tauri/src/e2ee.rs"]
 mod e2ee;
+#[path = "../../../src-tauri/src/history.rs"]
+mod history;
+#[path = "../../../src-tauri/src/preview.rs"]
+mod preview;
 mod relay;
 #[path = "../../../src-tauri/src/relay_io.rs"]
 #[allow(dead_code)] // its hello and probe: the phone names a tenancy (relay.rs)
@@ -318,6 +322,12 @@ fn delete_group(app: AppHandle, st: State<App>, id: String) {
     let _ = app.emit("messages", ());
 }
 
+/// As on computers; a phone only needs to know after how long the user counts as away.
+#[tauri::command]
+fn used() -> u64 {
+    180_000
+}
+
 #[tauri::command]
 fn chat_viewing(st: State<App>, conn: String, room: String) {
     *st.viewing.lock().unwrap() = (conn, room);
@@ -392,7 +402,7 @@ fn stage_drop(st: State<App>, token: String) {
 #[tauri::command]
 async fn file_thumb(app: AppHandle, r#ref: String) -> R<String> {
     let path = app.state::<App>().store.staged.lock().unwrap().get(&r#ref).map(|s| s.path.clone()).ok_or("첨부파일이 없습니다")?;
-    chat::picture(&path, true).await
+    chat::picture(&path, chat::Size::Thumb).await
 }
 
 /// Opens, shares or saves a received attachment.
@@ -516,6 +526,7 @@ struct SettingsIn {
     signature: String,
     tap: String,
     start_tab: String,
+    link_preview: bool,
 }
 
 #[tauri::command]
@@ -536,6 +547,7 @@ fn set_settings(app: AppHandle, st: State<App>, s: SettingsIn) -> R<Value> {
         cur.max_file_mb = s.max_file_mb.clamp(1, 100 * 1024);
         cur.tap = if s.tap == "chat" { "chat".into() } else { "note".into() };
         cur.start_tab = if ["people", "chat", "notes", "groups"].contains(&s.start_tab.as_str()) { s.start_tab } else { "people".into() };
+        cur.link_preview = s.link_preview;
         cur.signature = s.signature.chars().take(500).collect();
     }
     st.store.save_settings();
@@ -595,6 +607,7 @@ pub fn run() {
             let store = Store::open(dir.clone(), files, stage);
             let relay = relay::Relay::load(&dir);
             app.manage(chat::Chat::load(&dir));
+            app.manage(history::History::open(&dir));
             app.manage(App { store, relay, viewing: Mutex::default() });
             relay::start(app.handle().clone());
             let w = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default());
@@ -641,6 +654,7 @@ pub fn run() {
             send,
             set_settings,
             chat_viewing,
+            used,
             chat::chat_status,
             chat::chat_rooms,
             chat::chat_open,
@@ -660,6 +674,11 @@ pub fn run() {
             chat::chat_alias,
             chat::chat_clear,
             chat::chat_account_name,
+            chat::chat_search,
+            chat::chat_around,
+            chat::chat_media,
+            chat::chat_link_ahead,
+            chat::chat_save_all,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PopupMessenger");
